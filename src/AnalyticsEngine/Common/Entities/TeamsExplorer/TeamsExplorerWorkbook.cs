@@ -73,7 +73,15 @@ namespace Common.Entities.TeamsExplorer
             if (!_seePii) Metric("excel.privacy", XlsxCell.Wrapped(T("excel.limits")));
         }
 
-        private void Table<TRow>(string title, IEnumerable<TRow> rows, Func<TRow, object[]> cells, params string[] columns)
+        private string AllSmall(string key, int? minimum, bool suppressed) =>
+            suppressed && minimum.HasValue
+                ? _text.Text("teamsExplorer." + key, ("count", minimum.Value.ToString(_text.Culture)))
+                : null;
+
+        private void Table<TRow>(string title, IEnumerable<TRow> rows, Func<TRow, object[]> cells, params string[] columns) =>
+            Table(title, rows, null, cells, columns);
+
+        private void Table<TRow>(string title, IEnumerable<TRow> rows, string emptyMessage, Func<TRow, object[]> cells, params string[] columns)
         {
             var label = T(title);
             var sheet = _book.AddSheet(label).SetColumnWidths(columns.Select((_, i) => i == 0 ? 42d : 28d).ToArray());
@@ -82,7 +90,7 @@ namespace Common.Entities.TeamsExplorer
             sheet.FreezeTopRows(2);
             foreach (var row in rows) sheet.AddRow(cells(row));
             if (sheet.CurrentRow > 2) sheet.AddAutoFilter(2, sheet.CurrentRow, 1, columns.Length);
-            else sheet.AddRow(T("excel.empty"));
+            else sheet.AddRow(XlsxCell.Wrapped(emptyMessage ?? T("excel.empty")));
         }
 
         private void Dormancy(TeamsDormancy dormancy)
@@ -96,6 +104,7 @@ namespace Common.Entities.TeamsExplorer
         {
             Metric("page.sectionsAria", T("page.tab.overview"));
             var k = tab.Kpis;
+            foreach (var finding in tab.Judgements) Finding(finding, k);
             Metric("overview.kpi.teamsReach.label", Percent(k.ReachPct));
             Metric("overview.series.activeUsers", k.ActiveUsers);
             Metric("excel.directory", k.KnownUsers);
@@ -116,7 +125,7 @@ namespace Common.Entities.TeamsExplorer
                 var unmeasured = tab.Dormancy.UnmeasuredUsers;
                 var key = unmeasured.HasValue ? "unmeasured" : "unmeasuredWithheld";
                 Metric("overview.engagementMix.title", XlsxCell.Wrapped(_text.Text("teamsExplorer.dormancy." + key,
-                    ("count", (unmeasured ?? tab.MinimumGroupSize).Value.ToString("N0", _text.Culture)))));
+                    ("count", CountText(unmeasured ?? tab.MinimumGroupSize.Value)))));
             }
             Table("overview.whatPeopleAreDoing.title", tab.Trend, p => new object[] { p.WeekStart, Figure(p.ActiveUsers),
                 Figure(p.ChannelMessages), Figure(p.PrivateMessages), Figure(p.MeetingsAttended) },
@@ -124,6 +133,49 @@ namespace Common.Entities.TeamsExplorer
                 "overview.series.privateChatMessages", "overview.series.meetingsAttended");
             Table("overview.engagementMix.title", tab.SegmentMix, s => new[] { Segment(s.Segment), Figure(s.Users) },
                 "column.segment", "page.tab.people");
+        }
+
+        private string CountText(int value) =>
+            value.ToString(_text.Language == PortalLanguage.Spanish && value < 10000 ? "0" : "#,0", _text.Culture);
+
+        private void Finding(TeamsJudgement finding, TeamsOverviewKpis k)
+        {
+            string Share(double value) => Rounded(value).Value.ToString("0.#", _text.Culture) + "%";
+            var prefix = "teamsExplorer.judgement." + finding.Key + ".";
+            var detail = "detail";
+            (string Name, string Value)[] values;
+            switch (finding.Key)
+            {
+                case "reach" when k.ReachPct.HasValue && k.ActiveUsers.HasValue && k.KnownUsers.HasValue:
+                    var reach = k.ReachPct.Value;
+                    var band = reach < TeamsExplorerScoring.NeedsAttentionUpperPct ? "needsAttention"
+                        : reach < TeamsExplorerScoring.ProgressingUpperPct ? "progressing" : "healthy";
+                    values = new[] { ("reach", Share(reach)), ("active", CountText(k.ActiveUsers.Value)),
+                        ("known", CountText(k.KnownUsers.Value)), ("band", T("judgement.reach.band." + band).ToLower(_text.Culture)) };
+                    break;
+                case "open-collaboration" when k.OpenCollaborationPct.HasValue:
+                    values = new[] { ("share", Share(k.OpenCollaborationPct.Value)) };
+                    detail += finding.Tone == "warning" ? ".warning" : ".neutral";
+                    break;
+                case "after-hours" when k.Calls.HasValue && finding.SharePct.HasValue:
+                case "organiser-concentration" when k.Calls.HasValue && finding.SharePct.HasValue:
+                    values = new[] { ("share", Share(finding.SharePct.Value)) };
+                    break;
+                case "meeting-load" when k.Calls.HasValue && k.MeetingsPerActiveUser.HasValue:
+                    values = new[] { ("meetingsPerActiveUser", Rounded(k.MeetingsPerActiveUser).Value.ToString("0.0", _text.Culture)) };
+                    break;
+                case "ownerless-teams" when finding.OwnerlessTeams.HasValue:
+                    values = new[] { ("ownerless", CountText(finding.OwnerlessTeams.Value)), ("total", CountText(k.TotalTeams)) };
+                    break;
+                case "team-sprawl":
+                    values = new[] { ("active", CountText(k.ActiveTeams)), ("total", CountText(k.TotalTeams)),
+                        ("share", Share(TeamsExplorerScoring.Percentage(k.ActiveTeams, k.TotalTeams))),
+                        ("dormant", CountText(k.TotalTeams - k.ActiveTeams)) };
+                    detail += finding.Tone == "warning" ? ".warning" : ".good";
+                    break;
+                default: return;
+            }
+            _summary.AddRow(XlsxCell.Wrapped(_text.Text(prefix + "headline", values)), XlsxCell.Wrapped(_text.Text(prefix + detail, values)));
         }
 
         private void Adoption(TeamsAdoption tab, string groupBy)
@@ -140,8 +192,8 @@ namespace Common.Entities.TeamsExplorer
             Table("adoption.engagementOverTime.title", tab.SegmentTrend,
                 p => new[] { (object)p.WeekStart, Figure(p.Power), Figure(p.Regular), Figure(p.Light) },
                 "excel.week", "adoption.segment.power", "adoption.segment.regular", "adoption.segment.light");
-            Table("page.tab.adoption", tab.Breakdown, r => new object[] {
-                r.Other ? T("excel.combined") : GroupName(r.Name), r.ActiveUsers, Percent(r.ReachPct) },
+            Table("page.tab.adoption", tab.Breakdown, AllSmall("adoption.reachBy.allGroupsSmall", tab.MinimumGroupSize, tab.OtherGroups > 0),
+                r => new object[] { r.Other ? T("excel.combined") : GroupName(r.Name), r.ActiveUsers, Percent(r.ReachPct) },
                 group, "overview.series.activeUsers", "overview.kpi.teamsReach.label");
             Table("adoption.devices.title", tab.Devices, d => new[] {
                 Label("adoption.devices.platform." + d.PlatformKey, d.Platform), Figure(d.Users) }, "excel.platform", "page.tab.people");
@@ -168,13 +220,15 @@ namespace Common.Entities.TeamsExplorer
             Table("meetings.meetingVolume.title", tab.Trend,
                 p => new object[] { p.WeekStart, Figure(p.Calls), Figure(p.Attendees), Figure(p.Minutes) },
                 "excel.week", "meetings.series.calls", "meetings.series.distinctAttendees", "meetings.series.meetingMinutes");
-            Table("meetings.whenMeetingsHappen.title", tab.Heatmap, c => new object[] {
+            Table("meetings.whenMeetingsHappen.title", tab.Heatmap, tab.WithheldCells > 0 ? T("privacy.withheldHint") : null, c => new object[] {
                 _text.Culture.DateTimeFormat.GetDayName((DayOfWeek)((c.DayOfWeek + 1) % 7)), c.Hour, c.Calls },
                 "excel.day", "excel.hour", "meetings.series.calls");
-            Buckets("meetings.meetingSize.title", tab.SizeDistribution, "meetingSize");
-            Buckets("meetings.meetingLength.title", tab.DurationDistribution, "meetingDuration");
-            Buckets("meetings.timeOfDay.title", tab.PeriodOfDay, "meetingPeriod");
-            Buckets("meetings.modalities.title", tab.ModalityMix, "modality");
+            var allSmall = AllSmall("meetings.buckets.allSmall", tab.MinimumGroupSize, k?.Calls > 0);
+            Buckets("meetings.meetingSize.title", tab.SizeDistribution, "meetingSize", allSmall);
+            Buckets("meetings.meetingLength.title", tab.DurationDistribution, "meetingDuration", allSmall);
+            Buckets("meetings.timeOfDay.title", tab.PeriodOfDay, "meetingPeriod", allSmall);
+            Buckets("meetings.modalities.title", tab.ModalityMix, "modality",
+                AllSmall("meetings.modalities.allSmall", tab.MinimumGroupSize, tab.OtherModalities > 0));
             if (_seePii)
             {
                 Counts("meetings.topOrganisers.title", tab.TopOrganisers, "column.user", "meetings.valueLabel.meetings");
@@ -184,17 +238,17 @@ namespace Common.Entities.TeamsExplorer
             if (quality == null) return;
             Metric("excel.feedback", quality.FeedbackCount);
             Metric("meetings.callExperience.column.failures", quality.FailureCount);
-            if (quality.FeedbackCount > 0) Buckets("meetings.callExperience.title", quality.Ratings, "quality");
+            if (quality.FeedbackCount > 0) Buckets("meetings.callExperience.title", quality.Ratings, "quality", allSmall);
             if (quality.FailureCount > 0)
-                Table("meetings.callExperience.column.failures", quality.FailureReasons, r => new object[] {
+                Table("meetings.callExperience.column.failures", quality.FailureReasons, allSmall, r => new object[] {
                     r.Other ? T("excel.combined") : r.Label == "(not stated)" ? Placeholder("notStated") : r.Label,
                     r.Count, Percent(r.SharePct) },
                     "meetings.callExperience.column.reason", "meetings.callExperience.column.failures", "meetings.callExperience.column.share");
         }
 
-        private void Buckets(string title, IEnumerable<TeamsBucketRow> rows, string kind)
+        private void Buckets(string title, IEnumerable<TeamsBucketRow> rows, string kind, string emptyMessage)
         {
-            Table(title, rows, row =>
+            Table(title, rows, emptyMessage, row =>
             {
                 var code = row.Key;
                 var key = kind == "modality" || kind == "quality"
@@ -217,12 +271,12 @@ namespace Common.Entities.TeamsExplorer
             Metric("column.channels", k.TotalChannels);
             Metric("overview.series.channelMessages", k.ChannelMessages);
             Metric("collaboration.kpi.reactions.label", k.Reactions);
-            Table("collaboration.teamLeaderboard.title", tab.Teams, r => new object[] {
+            Table("collaboration.teamLeaderboard.title", tab.Teams, tab.WithheldTeams > 0 ? T("privacy.withheldHint") : null, r => new object[] {
                 r.Name, r.Members, r.Owners, r.Channels, r.Tabs, r.Messages, Figure(r.ReactionsWithheld ? null : r.Reactions),
                 r.ActiveDays, Rounded(r.Sentiment, 2), r.Authorised ? null : T("collaboration.badge.notMeasured") },
                 "column.team", "column.members", "column.owners", "column.channels", "column.tabs", "column.messages",
                 "column.reactions", "column.activeDays", "column.sentiment", "excel.note");
-            Table("collaboration.channelLeaderboard.title", tab.Channels, r => new object[] {
+            Table("collaboration.channelLeaderboard.title", tab.Channels, tab.WithheldChannels > 0 ? T("privacy.withheldHint") : null, r => new object[] {
                 r.Name, r.TeamName, r.Messages, Figure(r.ReactionsWithheld ? null : r.ReactingUsers),
                 Figure(r.ReactionsWithheld ? null : r.Reactions), r.Tabs, r.ActiveDays, Rounded(r.Sentiment, 2) },
                 "column.channel", "column.team", "column.messages", "column.peopleReacting", "column.reactions",
@@ -230,7 +284,8 @@ namespace Common.Entities.TeamsExplorer
             Counts("collaboration.ownerless.title", tab.OwnerlessTeams, "column.team", "column.daysSinceDiscovered");
             Counts("collaboration.dormant.title", tab.DormantTeams, "column.team", "column.channels");
             if (!tab.TabUsageWithheld) Counts("collaboration.appsTabs.title", tab.TabUsage, "column.tabs", "column.channels");
-            Table("collaboration.reactionsUsed.title", tab.ReactionMix, r => new object[] {
+            Table("collaboration.reactionsUsed.title", tab.ReactionMix,
+                AllSmall("collaboration.reactionsUsed.allSmall", tab.MinimumGroupSize, tab.OtherReactions > 0), r => new object[] {
                 r.Other ? T("excel.combined") : r.Label == "(unknown)" ? Placeholder("unknown") : r.Label, r.Count },
                 "excel.category", "column.reactions");
             Table("collaboration.membership.title", tab.MembershipTrend, r => new object[] { r.WeekStart, r.ActiveUsers },
@@ -246,9 +301,9 @@ namespace Common.Entities.TeamsExplorer
             if (!tab.LanguagesWithheld) Counts("conversations.languages.title", tab.Languages, "excel.language", "valueLabel.channelDays");
             Table("conversations.sentimentOverTime.title", tab.SentimentTrend,
                 r => new object[] { r.WeekStart, r.Withheld ? Figure(null) : r.Sentiment }, "excel.week", "column.sentiment");
-            Table("conversations.sentimentByTeam.title", tab.SentimentByTeam,
+            Table("conversations.sentimentByTeam.title", tab.SentimentByTeam, tab.WithheldSentimentTeams > 0 ? T("privacy.withheldHint") : null,
                 r => new object[] { r.Name, r.Messages, Rounded(r.Sentiment, 2) }, "column.team", "column.messages", "column.sentiment");
-            Table("conversations.sentimentByChannel.title", tab.SentimentByChannel,
+            Table("conversations.sentimentByChannel.title", tab.SentimentByChannel, tab.WithheldSentimentChannels > 0 ? T("privacy.withheldHint") : null,
                 r => new object[] { r.Name, r.Messages, Rounded(r.Sentiment, 2) }, "column.channel", "column.messages", "column.sentiment");
         }
 
@@ -262,6 +317,7 @@ namespace Common.Entities.TeamsExplorer
         {
             Metric("page.sectionsAria", T("page.tab.people"));
             Table("people.championDepartments.title", tab.ChampionsByDepartment,
+                AllSmall("people.championDepartments.allSmall", tab.MinimumGroupSize, tab.OtherChampionDepartments > 0),
                 r => new object[] { r.Other ? T("excel.combined") : GroupName(r.Name), r.Count },
                 "column.department", "people.valueLabel.powerUsers");
             if (!_seePii) return;

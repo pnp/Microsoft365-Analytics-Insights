@@ -3,6 +3,7 @@ extern alias AnalyticsWeb;
 using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using AnalyticsWeb::Web.AnalyticsWeb.Models.UserFilters;
 using AnalyticsWeb::Web.AnalyticsWeb.Security;
+using Common.Entities.Localisation;
 using Common.Entities.TeamsExplorer;
 using Common.Entities.UserFilters;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -133,6 +134,90 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task Overview_WritesOnlyTheReadersFindings_WithLocalisedHeadlinesAndDetails()
+        {
+            using (var cache = new MemoryCache("teams-findings"))
+            using (var host = Host(new Store(), cache))
+            {
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
+                var english = Texts(await Download(host, "overview"));
+                CollectionAssert.Contains(english, "3 of 30 teams have no recorded owner.");
+                CollectionAssert.Contains(english, "25.5% of calls started outside working hours or at the weekend.");
+                Assert.IsTrue(english.Any(t => t.StartsWith("Most conversation is happening in private chats")));
+
+                var spanish = Texts(await Download(host, "overview?language=es", true));
+                CollectionAssert.Contains(spanish, "3 de 30 equipos no tienen ningún propietario registrado.");
+                CollectionAssert.Contains(spanish, "25,5% de las llamadas empezaron fuera del horario laboral o durante el fin de semana.");
+                CollectionAssert.Contains(spanish, "3 de 10 usuarios del directorio. En la escala de adopción, esto es \"necesita atención\".");
+
+                host.Principal = PortalTestHost.SignedIn(PortalRoles.Administration);
+                var limited = Texts(await Download(host, "overview"));
+                CollectionAssert.Contains(limited, "3 of 30 teams have no recorded owner.");
+                Assert.IsFalse(limited.Any(t => t.Contains("25.5%") || t.Contains("3 of 10") || t.Contains("private chats")));
+            }
+        }
+
+        [TestMethod]
+        public void Overview_UsesTheReplacementFinding_WhenTooFewOrganisersAreBehindTheOriginal()
+        {
+            var inputs = new TeamsJudgementInputs
+            {
+                CallsAvailable = true, OrganiserConcentrationPct = 85.5, MeetingsPerActiveUser = 2.5,
+                TeamsAnalyticsAvailable = true, TotalTeams = 30, ActiveTeams = 12,
+            };
+            var tab = new TeamsOverview
+            {
+                Kpis = { Calls = 200, MeetingsPerActiveUser = 2.5, TotalTeams = 30, ActiveTeams = 12 },
+                CallAttendees = 60,
+                CallFinding = new TeamsCallFindingFacts { Inputs = inputs, Organisers = 20, InHoursAttendees = 60 },
+                Judgements = TeamsExplorerScoring.Judgements(inputs),
+            };
+            var query = TeamsExplorerQuery.Create(28, new DateTime(2026, 2, 2));
+            var full = Texts(Sheets(TeamsExplorerWorkbook.Build(tab, query, PortalLanguage.English, true)));
+            CollectionAssert.Contains(full, "The busiest tenth of organisers ran 85.5% of all meetings.");
+            var limited = Texts(Sheets(TeamsExplorerWorkbook.Build(tab.WithoutSmallGroups(5), query, PortalLanguage.Spanish, false)));
+            CollectionAssert.Contains(limited, "Los usuarios activos asistieron a 2,5 reuniones de media cada uno.");
+            CollectionAssert.Contains(limited, "12 de 30 equipos tuvieron un mensaje de canal (40%).");
+            Assert.IsFalse(limited.Any(t => t.Contains("85,5") || t.Contains("85.5")));
+        }
+
+        [TestMethod]
+        public void EmptyBreakdowns_DistinguishHiddenGroupsFromNoActivity_InBothLanguages()
+        {
+            var query = TeamsExplorerQuery.Create(28, new DateTime(2026, 2, 2));
+            var adoption = new TeamsAdoption
+            {
+                Breakdown = { new TeamsDemographicRow { Name = "Tiny", KnownUsers = 3, ActiveUsers = 2 } },
+            };
+            var meetings = new TeamsMeetings
+            {
+                Kpis = { Calls = 8, Attendees = 8 },
+                ModalityMix = { new TeamsBucketRow { Key = "audio", Count = 3, People = 2 } },
+            };
+            var collaboration = new TeamsCollaboration
+            {
+                ReactionMix = { new TeamsBucketRow { Label = "like", Count = 2, People = 2 } },
+            };
+            var people = new TeamsPeople { ChampionsByDepartment = { new TeamsNamedCountRow { Name = "Tiny", Count = 2 } } };
+            foreach (var language in new[] { PortalLanguage.English, PortalLanguage.Spanish })
+            {
+                var catalog = PortalCatalog.For("teamsExplorer", language);
+                string Message(string key) => catalog.Text("teamsExplorer." + key, ("count", "5"));
+                List<string> Export(TeamsExplorerSection tab) => Texts(Sheets(TeamsExplorerWorkbook.Build(tab, query, language, false)));
+                var hidden = Export(adoption.WithoutSmallGroups(5));
+                CollectionAssert.Contains(hidden, Message("adoption.reachBy.allGroupsSmall"));
+                CollectionAssert.DoesNotContain(hidden, "Tiny");
+                var empty = Sheets(TeamsExplorerWorkbook.Build(new TeamsAdoption().WithoutSmallGroups(5), query, language, false));
+                Assert.AreEqual(Message("excel.empty"), empty[2].Cells.Single(c => c.Ref == "A3").Text);
+                var calls = Export(meetings.WithoutIndividualData().WithoutSmallGroups(5));
+                CollectionAssert.Contains(calls, Message("meetings.buckets.allSmall"));
+                CollectionAssert.Contains(calls, Message("meetings.modalities.allSmall"));
+                CollectionAssert.Contains(Export(collaboration.WithoutSmallGroups(5)), Message("collaboration.reactionsUsed.allSmall"));
+                CollectionAssert.Contains(Export(people.WithoutIndividualData(5)), Message("people.championDepartments.allSmall"));
+            }
+        }
+
+        [TestMethod]
         public async Task Workbook_TranslatesMeetingBucketsAndPreservesNumericCellsUnderSpanishCulture()
         {
             var before = CultureInfo.CurrentCulture;
@@ -231,7 +316,12 @@ namespace Tests.UnitTests
             public Task<TeamsOverview> GetOverviewAsync(TeamsExplorerQuery q, TeamsExplorerSources sources) =>
                 Read(q, new TeamsOverview
                 {
-                    Kpis = { ActiveUsers = 3, KnownUsers = 10, MeetingsAttended = 4567 },
+                    Kpis = { ActiveUsers = 3, KnownUsers = 10, ReachPct = 30, MeetingsAttended = 4567, Calls = 200, TotalTeams = 30 },
+                    Judgements = TeamsExplorerScoring.Judgements(new TeamsJudgementInputs
+                    {
+                        UsageReportsAvailable = true, CallsAvailable = true, TeamsAnalyticsAvailable = true,
+                        ActiveUsers = 3, KnownUsers = 10, TotalTeams = 30, OwnerlessTeams = 3, AfterHoursPct = 25.5,
+                    }),
                     SegmentMix = Mix(),
                     Dormancy = new TeamsDormancy { Reason = TeamsDormancy.IncompleteImport, UnmeasuredUsers = 3, ImportedDays = 20, ExpectedDays = 28 },
                 });
