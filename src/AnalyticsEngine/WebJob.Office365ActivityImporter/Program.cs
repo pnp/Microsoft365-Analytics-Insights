@@ -269,6 +269,9 @@ namespace WebJob.Office365ActivityImporter
                 ConsoleApp.BombOut(false);
             }
 
+            await Common.Entities.Health.DefaultRuntimeHealth.CheckRuntimeSchemaAsync(configuredSettings.ConnectionStrings.DatabaseConnectionString,
+                logger, HostRuntime.ShutdownToken);
+
             // Loop forever?
             var runAgain = true;
 

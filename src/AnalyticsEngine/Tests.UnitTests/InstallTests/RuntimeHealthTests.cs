@@ -122,7 +122,7 @@ namespace Tests.UnitTests.InstallTests
         {
             using (var scratch = ScratchDatabase.Create("RuntimeHealth"))
             {
-                var builder = new SqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false };
+                var builder = new SqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false, MultipleActiveResultSets = false };
                 var connectionString = builder.ConnectionString;
                 var migrations = new Common.Entities.Migrations.Configuration();
                 var expected = new DbMigrator(migrations).GetLocalMigrations().ToArray();
@@ -149,8 +149,28 @@ namespace Tests.UnitTests.InstallTests
                     command.CommandText = "UPDATE dbo.__MigrationHistory SET ContextKey = @context;";
                     command.Parameters.AddWithValue("@context", migrations.ContextKey);
                     await command.ExecuteNonQueryAsync();
+                    scratch.Execute(@"CREATE TABLE dbo.copilot_interactions (id bigint);
+CREATE TABLE dbo.copilot_interaction_keywords (id bigint, interaction_id int);
+CREATE TABLE dbo.copilot_prompt_classifications (interaction_id bigint);");
+                    Assert.AreEqual("defaultHealth.sqlInteractionSchemaMismatch",
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).ReasonKey);
+                    scratch.Execute("ALTER TABLE dbo.copilot_interaction_keywords ALTER COLUMN interaction_id bigint;");
                     Assert.AreEqual(HealthStatus.Healthy,
                         (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).Status);
+                    scratch.Execute("CREATE USER contoso_runtime WITHOUT LOGIN; ALTER ROLE db_datareader ADD MEMBER contoso_runtime;");
+                    using (var runtime = new SqlConnection(connectionString))
+                    {
+                        await runtime.OpenAsync();
+                        using (var change = new SqlCommand("EXECUTE AS USER = 'contoso_runtime';", runtime))
+                            await change.ExecuteNonQueryAsync();
+                        Assert.IsTrue((await DefaultRuntimeHealth.ReadSchemaAsync(runtime, CancellationToken.None)).Current);
+                        scratch.Execute("CREATE TABLE dbo.copilot_interaction_id_upgrade (seq int);");
+                        var interrupted = await DefaultRuntimeHealth.ReadSchemaAsync(runtime, CancellationToken.None);
+                        Assert.AreEqual(HealthStatus.Unhealthy, interrupted.Health().Status);
+                        Assert.AreEqual("defaultHealth.sqlUpgradeUnfinished", interrupted.IssueKey);
+                        Assert.IsFalse(interrupted.CanUpgrade, "A checkpoint with an existing stamp is not a forward resume.");
+                    }
+                    scratch.Execute("DROP TABLE dbo.copilot_interaction_id_upgrade;");
                     command.Parameters.Clear();
                     command.CommandText = "INSERT dbo.__MigrationHistory VALUES (@id, @context, 0x00, N'6.5.2');";
                     command.Parameters.AddWithValue("@id", "200001010000001_RetiredMigration");
@@ -166,13 +186,13 @@ namespace Tests.UnitTests.InstallTests
                     command.Parameters.AddWithValue("@id", "299901010000001_NewerBuild");
                     command.Parameters.AddWithValue("@context", migrations.ContextKey);
                     await command.ExecuteNonQueryAsync();
-                    Assert.AreEqual(HealthStatus.Unhealthy,
-                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).Status);
+                    Assert.AreEqual("defaultHealth.sqlSchemaNewer",
+                        (await DefaultRuntimeHealth.CheckSqlAsync(connectionString, CancellationToken.None)).ReasonKey);
                     command.CommandText = "DELETE FROM dbo.__MigrationHistory WHERE MigrationId = @id AND ContextKey = @context;";
                     await command.ExecuteNonQueryAsync();
                     command.Parameters.Clear();
                     command.CommandText = "SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0;";
-                    Assert.AreEqual(1, (int)await command.ExecuteScalarAsync(), "The health check must never initialize the entity schema.");
+                    Assert.AreEqual(4, (int)await command.ExecuteScalarAsync(), "The health check must never initialize the entity schema.");
                     command.CommandText = "DELETE FROM dbo.__MigrationHistory WHERE MigrationId = @id;";
                     command.Parameters.AddWithValue("@id", expected.Last());
                     await command.ExecuteNonQueryAsync();
@@ -204,6 +224,28 @@ namespace Tests.UnitTests.InstallTests
                         await command.ExecuteNonQueryAsync();
                     }
                 }
+            }
+        }
+
+        [TestMethod]
+        public async Task StartupSchemaCheck_ReportsAnInterruptedUpgradeAndAnUnreadableProbeWithoutRawErrors()
+        {
+            var channel = new RecordingChannel();
+            using (var db = ScratchDatabase.Create("StartupSchema"))
+            using (var configuration = new TelemetryConfiguration
+            {
+                TelemetryChannel = channel,
+                ConnectionString = "InstrumentationKey=00000000-0000-0000-0000-000000000000"
+            })
+            {
+                db.Execute("CREATE TABLE dbo.copilot_interaction_id_upgrade (seq int);");
+                var logger = new AnalyticsLogger(new TelemetryClient(configuration), ImporterHeartbeat.ActivityJob);
+                Assert.IsFalse(await DefaultRuntimeHealth.CheckRuntimeSchemaAsync(db.ConnectionString, logger, CancellationToken.None));
+                Assert.IsTrue(channel.Traces.Any(t => t.SeverityLevel == SeverityLevel.Error
+                    && t.Message.Contains("STARTUP-SCHEMA-CHECK: outcome=Unhealthy reason=defaultHealth.sqlUpgradeUnfinished")));
+                Assert.IsFalse(await DefaultRuntimeHealth.CheckRuntimeSchemaAsync("ContosoUnknownSetting=invalid", logger, CancellationToken.None));
+                Assert.IsTrue(channel.Traces.Any(t => t.Message.Contains("outcome=Unknown")));
+                Assert.IsFalse(channel.Traces.Any(t => t.Message.IndexOf("ContosoUnknownSetting", StringComparison.OrdinalIgnoreCase) >= 0));
             }
         }
 
@@ -245,9 +287,14 @@ namespace Tests.UnitTests.InstallTests
         private sealed class RecordingChannel : ITelemetryChannel
         {
             public ConcurrentQueue<EventTelemetry> Events { get; } = new ConcurrentQueue<EventTelemetry>();
+            public ConcurrentQueue<TraceTelemetry> Traces { get; } = new ConcurrentQueue<TraceTelemetry>();
             public bool? DeveloperMode { get; set; }
             public string EndpointAddress { get; set; }
-            public void Send(ITelemetry item) { if (item is EventTelemetry e) Events.Enqueue(e); }
+            public void Send(ITelemetry item)
+            {
+                if (item is EventTelemetry e) Events.Enqueue(e);
+                if (item is TraceTelemetry t) Traces.Enqueue(t);
+            }
             public void Flush() { }
             public void Dispose() { }
         }

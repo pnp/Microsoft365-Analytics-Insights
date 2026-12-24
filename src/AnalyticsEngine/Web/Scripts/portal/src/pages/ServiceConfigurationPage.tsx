@@ -25,7 +25,7 @@ import { fetchUpdateCheck } from '../api/updateCheckApi';
 import type { SystemStatus } from '../types/systemStatus';
 import type { ConfigSection } from '../types/health';
 import type { UpdateCheck } from '../types/updateCheck';
-import { formatUtc } from '../components/health/healthShared';
+import { formatUtc, translateHealthReasonText } from '../components/health/healthShared';
 import { serverPlaceholderText } from '../components/shared/serverPlaceholder';
 import Spinner from '../components/Spinner';
 import { EN_CATALOG, useT, useTNode, type TFunction } from '../i18n';
@@ -497,6 +497,10 @@ export default function ServiceConfigurationPage() {
                           error: health.schemaError,
                         })}
                       </Text>
+                    ) : health.schemaIssueKey ? (
+                      <div role="alert">
+                        <Text weight="semibold">{translateHealthReasonText(health.schemaIssueKey, t)}</Text>
+                      </div>
                     ) : health.schemaUpToDate === true ? (
                       <Badge appearance="filled" color="success">
                         {t('admin.serviceConfiguration.importsAndSchema.upToDate')}

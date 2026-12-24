@@ -824,6 +824,8 @@ namespace Tests.UnitTests.InstallTests
                     "202612190940001_CheckpointCopilotTurnRepair.manual.sql before 202612221200001_WidenCopilotInteractionIds.manual.sql");
                 StringAssert.Contains(upgrade.AdminAction, "202612221200001_WidenCopilotInteractionIds does rebuild them: plan a maintenance window",
                     "It is the one script in the chain that takes longer the more interactions there are.");
+                StringAssert.Contains(upgrade.AdminAction, "have a DBA run the matching manual script as dbo");
+                StringAssert.Contains(upgrade.AdminAction, "Keep the conversation_content schema DENY");
                 StringAssert.Contains(service.Purpose, "even with both capture switches off, so content kept earlier still expires",
                     "Switching capture off does not delete what was kept: expiry still needs the role.");
                 StringAssert.Contains(service.AdminAction, "Do this even with both capture switches off");

@@ -30,6 +30,9 @@ export const DEFAULT_HEALTH_REASON_KEYS: Record<string, keyof typeof enHealth> =
   'defaultHealth.certificateValid': 'health.reason.defaultCertificateValid',
   'defaultHealth.sqlReadOnly': 'health.reason.defaultSqlReadOnly',
   'defaultHealth.sqlSchemaMismatch': 'health.reason.defaultSqlSchemaMismatch',
+  'defaultHealth.sqlUpgradeUnfinished': 'health.reason.defaultSqlUpgradeUnfinished',
+  'defaultHealth.sqlSchemaNewer': 'health.reason.defaultSqlSchemaNewer',
+  'defaultHealth.sqlInteractionSchemaMismatch': 'health.reason.defaultSqlInteractionSchemaMismatch',
   'defaultHealth.sqlHealthy': 'health.reason.defaultSqlHealthy',
   'defaultHealth.stale': 'health.reason.defaultStale',
 };
@@ -380,6 +383,7 @@ export function translateHealthComponentDetail(component: ComponentHealthRow, t:
 }
 
 export function translateHealthReasonText(reason: string, t: TFunction): string {
+  if (Object.hasOwn(DEFAULT_HEALTH_REASON_KEYS, reason)) return t(DEFAULT_HEALTH_REASON_KEYS[reason]);
   if (reason === 'copilotInteractionId.capacityExhausted') return t('health.reason.copilotInteractionIdCapacityExhausted');
   if (reason === 'copilotInteractionId.capacityWarning') return t('health.reason.copilotInteractionIdCapacityWarning');
   if (reason === 'health.reason.teamsChannelContentNeedsRuntimeSecret' || reason === 'health.reason.teamsCallRecordsNeedRuntimeSecret') return t(reason);

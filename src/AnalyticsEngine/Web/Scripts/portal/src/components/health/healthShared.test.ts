@@ -32,6 +32,14 @@ describe('translateHealthReasonText', () => {
     }
   });
 
+  it('distinguishes an unfinished upgrade from a newer database in both languages', async () => {
+    await loadCatalog('es');
+    expect(translateHealthReasonText('defaultHealth.sqlUpgradeUnfinished', en)).toContain('Leave the write guards in place');
+    expect(translateHealthReasonText('defaultHealth.sqlUpgradeUnfinished', es)).toContain('protecciones contra escritura');
+    expect(translateHealthReasonText('defaultHealth.sqlSchemaNewer', en)).toContain('Do not downgrade');
+    expect(translateHealthReasonText('defaultHealth.sqlSchemaNewer', es)).toContain('No revierta');
+  });
+
   it('translates the roll-up sentences into Spanish, keeping the job name and the figures', async () => {
     await loadCatalog('es');
 

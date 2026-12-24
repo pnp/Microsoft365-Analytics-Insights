@@ -124,6 +124,8 @@ namespace WebJob.AppInsightsImporter
                 logger.LogCritical("Check settings & restart app. The Application Insights import is not running.");
                 return HostRuntime.FatalExitCode;
             }
+            Common.Entities.Health.DefaultRuntimeHealth.CheckRuntimeSchemaAsync(config.ConnectionStrings.DatabaseConnectionString,
+                logger, HostRuntime.ShutdownToken).GetAwaiter().GetResult();
             Console.WriteLine();
             logger.LogInformation("Starting Application Insights import.");
 

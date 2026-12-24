@@ -234,9 +234,11 @@ namespace Web.AnalyticsWeb.Models.Health
         [JsonProperty("configError")]
         public string ConfigError { get; set; }
 
-        /// <summary>Null = couldn't check; true = DB at this build's latest migration; false = migrations pending (DB behind build).</summary>
+        /// <summary>Null = couldn't check; false = pending, unfinished or newer schema.</summary>
         [JsonProperty("schemaUpToDate")]
         public bool? SchemaUpToDate { get; set; }
+        [JsonProperty("schemaIssueKey")]
+        public string SchemaIssueKey { get; set; }
         [JsonProperty("pendingMigrations")]
         public List<string> PendingMigrations { get; set; } = new List<string>();
         [JsonProperty("schemaError")]

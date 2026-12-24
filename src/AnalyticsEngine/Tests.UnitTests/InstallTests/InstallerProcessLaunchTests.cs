@@ -69,6 +69,36 @@ namespace Tests.UnitTests.InstallTests
         }
 
         [TestMethod]
+        public async Task BlockedDownloadedInstaller_DoesNotDeployContentOverAnInterruptedInteractionUpgrade()
+        {
+            using (var db = ScratchDatabase.CreateMigrated("BlockedUpgrade"))
+            using (var arm = new SqlAuthenticationDetectionTests.SqlArmFixture())
+            {
+                db.Execute(@"UPDATE dbo.__MigrationHistory SET ContextKey = 'Contoso.Other' WHERE MigrationId = '202612221200001_WidenCopilotInteractionIds';
+CREATE TABLE dbo.copilot_interaction_id_upgrade (seq int);");
+                var config = new SolutionInstallConfig { SQLServerAdminPassword = "synthetic-password" };
+                var server = (await arm.Server.GetAsync()).Value;
+                var database = (await server.GetSqlDatabases().GetAsync("analytics")).Value;
+                var logger = new CapturingLogger();
+                var tasks = new LaunchControlledTasks(config, new DatabasePaaSInfo(server, database, config), logger,
+                    process => { throw new Win32Exception(1260); });
+                var deployed = false;
+                var resumed = false;
+                var failure = await Assert.ThrowsExceptionAsync<UnexpectedInstallException>(() =>
+                    ConfigureAzureComponentsTasks.RunUpgradeDeploymentAsync(true, true,
+                        () => Task.CompletedTask, () => { resumed = true; return Task.CompletedTask; },
+                        () => Task.CompletedTask, () => Task.CompletedTask,
+                        () => tasks.UpdateSqlDatabaseSchemaAndDataFromDownloadedInstaller(tasks.Executable, new InstallLogCapture()),
+                        () => { deployed = true; return Task.CompletedTask; }, logger,
+                        preflight: () => tasks.CheckDatabaseSizeBeforeUpgradeAsync(db.ConnectionString)));
+                StringAssert.Contains(failure.Message, "write guards");
+                Assert.AreEqual(1, tasks.Launches);
+                Assert.IsFalse(deployed);
+                Assert.IsTrue(resumed);
+            }
+        }
+
+        [TestMethod]
         public async Task RunningMigrationFailure_RemainsFatalAndDoesNotDeployContent()
         {
             using (var arm = new SqlAuthenticationDetectionTests.SqlArmFixture())

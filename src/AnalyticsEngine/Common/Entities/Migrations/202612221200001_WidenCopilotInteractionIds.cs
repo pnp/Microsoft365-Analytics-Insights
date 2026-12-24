@@ -40,6 +40,8 @@ namespace Common.Entities.Migrations
     /// </remarks>
     public sealed partial class WidenCopilotInteractionIds : DbMigration
     {
+        public const string MigrationId = "202612221200001_WidenCopilotInteractionIds";
+
         /// <summary>
         /// What the upgrade needs, from the size of the tables. <c>202612221200001_WidenCopilotInteractionIds.sizing.sql</c>
         /// runs the same text, so that what an administrator reads beforehand is what the upgrade works with.
@@ -101,6 +103,20 @@ UPDATE c SET object_id = s.object_id, column_id = s.column_id, type_name = TYPE_
 FROM @columns c JOIN sys.columns s ON s.object_id = OBJECT_ID(c.table_name, N'U') AND s.name = c.column_name;
 ";
 
+        // The installer also looks for this field in the downloaded build before handing it the upgrade.
+        public const string ProtectedInteractionChanges_Sql = @"-- Row rewrites need SELECT and UPDATE; restoring trusted foreign keys needs SELECT even after all columns
+-- have changed. The public DENY applies to contained db_owner members too.
+IF @problem IS NULL AND USER_NAME() <> N'dbo'
+BEGIN
+ BEGIN TRY
+  EXEC (N'SET NOCOUNT ON;') AS USER = 'dbo';
+ END TRY
+ BEGIN CATCH
+  SET @problem = N'the upgrade account cannot run the conversation_content column and foreign key changes as dbo. Have a DBA run this migration as dbo in the maintenance window. Keep the schema DENY and any upgrade write guards in place.';
+ END CATCH;
+END;
+";
+
         /// <summary>
         /// What the upgrade could not put back, into <c>@problem</c>. The installer runs the same text before it stops
         /// anything (<c>InteractionIdsUpgradeEstimate</c>).
@@ -108,7 +124,7 @@ FROM @columns c JOIN sys.columns s ON s.object_id = OBJECT_ID(c.table_name, N'U'
         public const string Problems_Sql = @"-- Refuse, before changing anything, whatever the steps below could not put back exactly as it was.
 SELECT TOP (1) @problem = table_name + N'.' + QUOTENAME(column_name) + N' is ' + ISNULL(type_name, N'missing') + N', not int or bigint.'
 FROM @columns WHERE type_name IS NULL OR type_name NOT IN (N'int', N'bigint') ORDER BY table_name;
-IF @problem IS NULL
+" + ProtectedInteractionChanges_Sql + @"IF @problem IS NULL
  SELECT TOP (1) @problem = N'the foreign key ' + QUOTENAME(fk.name) + N' on ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + N'.'
    + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + N' is not part of this product and depends on a column or key that this upgrade changes. Drop it, change its column to ' + @target + N' after the upgrade if it holds one of these IDs, then create it again.'
  FROM sys.foreign_key_columns fc JOIN sys.foreign_keys fk ON fk.object_id = fc.constraint_object_id
@@ -372,19 +388,16 @@ SET XACT_ABORT ON;
 DECLARE @target sysname = N'bigint', @kind varchar(10), @table nvarchar(300), @name sysname, @nullability nvarchar(10), @sql nvarchar(max), @message nvarchar(2048);
 IF OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL
  RETURN;
-DECLARE @todo TABLE (table_name nvarchar(300) COLLATE CATALOG_DEFAULT NOT NULL, object_id int NOT NULL, column_name sysname COLLATE CATALOG_DEFAULT NOT NULL, nullability nvarchar(10) NOT NULL);
-INSERT @todo (table_name, object_id, column_name, nullability)
-SELECT w.table_name, s.object_id, w.object_name, w.create_sql
-FROM dbo.copilot_interaction_id_upgrade w JOIN sys.columns s ON s.object_id = OBJECT_ID(w.table_name) AND s.name = w.object_name
-WHERE w.kind = 'COLUMN' AND TYPE_NAME(s.user_type_id) <> @target;
+-- Build the ALTER statements only from the fixed migration list and live metadata, never checkpoint SQL.
+" + Columns_Sql + @"DELETE FROM @columns WHERE type_name = @target;
 
 -- Only what is recorded is dropped, and only on a table that is not finished: a second run must not drop what the first rebuilt.
 DECLARE drops CURSOR LOCAL STATIC FORWARD_ONLY READ_ONLY FOR
  SELECT w.kind, w.table_name, w.object_name
  FROM dbo.copilot_interaction_id_upgrade w
  WHERE (w.kind = 'FOREIGNKEY' AND EXISTS (SELECT 1 FROM sys.foreign_keys fk WHERE fk.parent_object_id = OBJECT_ID(w.table_name) AND fk.name = w.object_name
-          AND EXISTS (SELECT 1 FROM @todo t WHERE t.object_id IN (fk.parent_object_id, fk.referenced_object_id))))
-  OR (w.table_name IN (SELECT table_name FROM @todo)
+          AND EXISTS (SELECT 1 FROM @columns t WHERE t.object_id IN (fk.parent_object_id, fk.referenced_object_id))))
+  OR (w.table_name IN (SELECT table_name FROM @columns)
       AND ((w.kind = 'STATISTICS' AND EXISTS (SELECT 1 FROM sys.stats s WHERE s.object_id = OBJECT_ID(w.table_name) AND s.name = w.object_name))
         OR (w.kind IN ('CONSTRAINT', 'INDEX') AND EXISTS (SELECT 1 FROM sys.indexes i WHERE i.object_id = OBJECT_ID(w.table_name) AND i.name = w.object_name))))
  ORDER BY CASE w.kind WHEN 'FOREIGNKEY' THEN 0 ELSE 1 END, w.table_name, w.is_clustered, w.seq DESC;
@@ -403,7 +416,10 @@ END;
 CLOSE drops;
 DEALLOCATE drops;
 
-DECLARE alters CURSOR LOCAL STATIC FORWARD_ONLY READ_ONLY FOR SELECT table_name, column_name, nullability FROM @todo ORDER BY table_name, column_name;
+DECLARE alters CURSOR LOCAL STATIC FORWARD_ONLY READ_ONLY FOR
+ SELECT c.table_name, c.column_name, CASE WHEN s.is_nullable = 1 THEN N' NULL' ELSE N' NOT NULL' END
+ FROM @columns c JOIN sys.columns s ON s.object_id = c.object_id AND s.column_id = c.column_id
+ ORDER BY c.table_name, c.column_name;
 OPEN alters;
 WHILE 1 = 1
 BEGIN
@@ -412,7 +428,12 @@ BEGIN
  SET @message = N'WidenCopilotInteractionIds: changing ' + @table + N'.' + QUOTENAME(@name) + N' to ' + @target + N'.';
  RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
  SET @sql = N'ALTER TABLE ' + @table + N' ALTER COLUMN ' + QUOTENAME(@name) + N' ' + @target + @nullability;
- EXEC sys.sp_executesql @sql;
+ IF PARSENAME(@table, 2) = N'conversation_content' AND USER_NAME() <> N'dbo'
+  EXEC (@sql) AS USER = 'dbo';
+ ELSE
+  EXEC sys.sp_executesql @sql;
+ SET @message = N'WidenCopilotInteractionIds: changed ' + @table + N'.' + QUOTENAME(@name) + N' to ' + @target + N'.';
+ RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
 END;
 CLOSE alters;
 DEALLOCATE alters;
@@ -469,7 +490,7 @@ DEALLOCATE rebuilds;
         public const string ForeignKeys_Sql = @"
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
-DECLARE @table nvarchar(300), @name sysname, @sql nvarchar(max), @message nvarchar(2048);
+DECLARE @table nvarchar(300), @name sysname, @sql nvarchar(max), @message nvarchar(2048), @contentKey nvarchar(max);
 IF OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL
  RETURN;
 DECLARE links CURSOR LOCAL STATIC FORWARD_ONLY READ_ONLY FOR
@@ -483,7 +504,16 @@ BEGIN
  IF @@FETCH_STATUS <> 0 BREAK;
  SET @message = N'WidenCopilotInteractionIds: creating the foreign key ' + QUOTENAME(@name) + N' on ' + @table + N'.';
  RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
- EXEC sys.sp_executesql @sql;
+ -- Only the two product definitions may run as dbo, never SQL read from the checkpoint.
+ SET @contentKey = N'ALTER TABLE ' + CASE @table
+  WHEN N'[conversation_content].[interaction_bodies]' THEN N'[conversation_content].[interaction_bodies]'
+  WHEN N'[conversation_content].[response_summaries]' THEN N'[conversation_content].[response_summaries]' END
+  + N' WITH CHECK ADD CONSTRAINT ' + QUOTENAME(@name)
+  + N' FOREIGN KEY ([interaction_id]) REFERENCES [dbo].[copilot_interactions] ([id]) ON DELETE CASCADE ON UPDATE NO ACTION';
+ IF USER_NAME() <> N'dbo' AND @sql COLLATE Latin1_General_100_BIN2 = @contentKey
+  EXEC (@contentKey) AS USER = 'dbo';
+ ELSE
+  EXEC sys.sp_executesql @sql;
 END;
 CLOSE links;
 DEALLOCATE links;
@@ -625,8 +655,9 @@ SET NOCOUNT ON;
 SET XACT_ABORT ON;
 IF EXISTS (SELECT 1 FROM dbo.copilot_interactions WHERE id > 2147483647) OR IDENT_CURRENT(N'dbo.copilot_interactions') > 2147483647
    OR EXISTS (SELECT 1 FROM dbo.copilot_interaction_keywords WHERE id > 2147483647) OR IDENT_CURRENT(N'dbo.copilot_interaction_keywords') > 2147483647
-   OR EXISTS (SELECT 1 FROM conversation_content.read_audit WHERE cursor_in_interaction_id > 2147483647 OR cursor_out_interaction_id > 2147483647)
  THROW 51233, N'WidenCopilotInteractionIds: NOT removed - an interaction ID is already larger than 2,147,483,647, so the IDs no longer fit in an int. Nothing has been changed.', 1;
+EXEC (N'IF EXISTS (SELECT 1 FROM conversation_content.read_audit WHERE cursor_in_interaction_id > 2147483647 OR cursor_out_interaction_id > 2147483647)
+ THROW 51233, N''WidenCopilotInteractionIds: NOT removed - an audit cursor no longer fits in an int. Nothing has been changed.'', 1;') AS USER = 'dbo';
 ";
 
         public override void Up()

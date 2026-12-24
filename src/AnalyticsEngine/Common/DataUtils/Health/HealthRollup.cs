@@ -27,8 +27,9 @@ namespace DataUtils.Health
     {
         public DateTime NowUtc { get; set; } = DateTime.UtcNow;
         public string DataError { get; set; }
-        /// <summary>Null = not checked; true = at latest migration; false = DB behind this build.</summary>
+        /// <summary>Null = not checked; false = pending, unfinished or newer schema.</summary>
         public bool? SchemaUpToDate { get; set; }
+        public string SchemaIssueKey { get; set; }
         public int PendingMigrationCount { get; set; }
         public List<ComponentStatusInput> Components { get; set; } = new List<ComponentStatusInput>();
         public List<JobLivenessInput> Jobs { get; set; } = new List<JobLivenessInput>();
@@ -68,7 +69,9 @@ namespace DataUtils.Health
             if (!string.IsNullOrEmpty(input.DataError))
                 Raise(HealthStatus.Unhealthy, "Database query failed: " + input.DataError);
 
-            if (input.SchemaUpToDate == false)
+            if (!string.IsNullOrEmpty(input.SchemaIssueKey))
+                Raise(HealthStatus.Unhealthy, input.SchemaIssueKey);
+            else if (input.SchemaUpToDate == false)
                 Raise(HealthStatus.Unhealthy, $"Database schema is behind this build ({input.PendingMigrationCount} migration(s) pending) - run the upgrader.");
 
             if (input.CopilotInteractionIdCapacityExhausted)

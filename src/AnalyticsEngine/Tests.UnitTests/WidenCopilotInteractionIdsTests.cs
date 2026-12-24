@@ -136,6 +136,147 @@ IF NEXT VALUE FOR dbo.synthetic_changes % 19 = 0 THROW 59999, N'synthetic interr
             }
         }
 
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void AContainedDbOwner_ResumesTheUpgradeWithoutDirectAccessToConversationData(bool installer)
+        {
+            using (var db = PredecessorWithData("WidenIdsOwner"))
+            {
+                if (installer) RunInstallerScripts(db);
+                // Force a row rewrite even on engines where compression makes ALTER COLUMN metadata-only.
+                db.Execute(@"CREATE USER contoso_installer WITHOUT LOGIN;
+ALTER ROLE db_owner ADD MEMBER contoso_installer;
+ALTER TABLE conversation_content.read_audit ALTER COLUMN case_reference ADD SPARSE;");
+                var before = Definitions(db);
+                var data = Data(db);
+                const string asInstaller = "EXECUTE AS USER = 'contoso_installer';\r\n";
+                const string permissions = asInstaller + @"SELECT CONCAT(HAS_PERMS_BY_NAME(NULL, 'DATABASE', 'CONTROL'),
+ HAS_PERMS_BY_NAME('conversation_content.read_audit', 'OBJECT', 'SELECT'),
+ HAS_PERMS_BY_NAME('conversation_content.read_audit', 'OBJECT', 'UPDATE')); REVERT;";
+                Assert.AreEqual("100", db.Scalar(permissions));
+
+                // Interrupt the upgrade at the first audit column, with the keys already down and writes guarded.
+                db.Execute(@"CREATE TRIGGER synthetic_interruption ON DATABASE FOR ALTER_TABLE AS
+IF EVENTDATA().value('(/EVENT_INSTANCE/TSQLCommand/CommandText)[1]', 'nvarchar(max)') LIKE N'%ALTER COLUMN%cursor_in_interaction_id%'
+ THROW 59999, N'synthetic interruption', 1;");
+                StringAssert.Contains(RunManualScript(db).Single(), "synthetic interruption");
+                db.Execute("DROP TRIGGER synthetic_interruption ON DATABASE;");
+                Assert.IsTrue(WriteIsRefused(db));
+                Assert.AreEqual(0, Stamps(db));
+                StringAssert.Contains(Preflight(db).Single(), "outcome=CheckpointFound");
+                using (var connection = new SqlConnection(Unpooled(db)))
+                {
+                    connection.Open();
+                    using (var alter = new SqlCommand(asInstaller +
+                        "ALTER TABLE conversation_content.read_audit ALTER COLUMN cursor_in_interaction_id bigint NULL;", connection))
+                    {
+                        var denied = Assert.ThrowsException<SqlException>(() => alter.ExecuteNonQuery());
+                        Assert.AreEqual(229, denied.Number, denied.Message);
+                    }
+                }
+
+                db.Execute("DENY IMPERSONATE ON USER::dbo TO contoso_installer;");
+                using (var connection = new SqlConnection(Unpooled(db)))
+                {
+                    connection.Open();
+                    using (var change = new SqlCommand(asInstaller, connection)) change.ExecuteNonQuery();
+                    var estimate = InteractionIdsUpgradeEstimate.ReadAsync(connection, CancellationToken.None).GetAwaiter().GetResult();
+                    StringAssert.Contains(estimate.Refusal(false), "writes may still be blocked");
+                    StringAssert.Contains(estimate.RefusalForOlderInstaller(false), "writes may still be blocked");
+                }
+                StringAssert.Contains(RunManualScript(db, script => asInstaller + "GO\r\n" + script).Single(), "as dbo");
+                Assert.AreEqual(0, LocksLeft(db));
+                Assert.IsTrue(WriteIsRefused(db));
+                Assert.AreEqual(0, Stamps(db));
+                db.Execute("REVOKE IMPERSONATE ON USER::dbo FROM contoso_installer;");
+
+                if (installer)
+                {
+                    using (var identity = new ContainedInstaller(db))
+                    {
+                        Assert.AreEqual(0, InitDb(db, out var output, pooling: false), string.Join("\n", output));
+                        Assert.IsTrue(identity.RanWiden);
+                        Assert.IsTrue(output.Any(line => line.Contains("MigrationSchema: stage=before outcome=Pending") && line.Contains("sqlUpgradeUnfinished")));
+                        Assert.IsTrue(output.Any(line => line.Contains("MigrationSchema: stage=after outcome=Current pending=0")));
+                        Assert.IsTrue(output.Any(line => line.Contains("changed [conversation_content].[read_audit].[cursor_in_interaction_id] to bigint")));
+                    }
+                }
+                else
+                {
+                    var errors = RunManualScript(db, script => asInstaller + "GO\r\n" + script);
+                    Assert.AreEqual(0, errors.Count, string.Join(" | ", errors));
+                }
+                Assert.AreEqual("100", db.Scalar(permissions));
+                Assert.AreEqual(1, Stamps(db));
+                Assert.IsFalse(WriteIsRefused(db));
+                AssertWidened(db, before, data);
+            }
+        }
+
+        [TestMethod]
+        public void AContainedDbOwner_CanApplyAndReverseTheMigrationWithTheShippedDeny()
+        {
+            using (var db = PredecessorWithData("WidenIdsOwnerEf"))
+            {
+                db.Execute("CREATE USER contoso_installer WITHOUT LOGIN; ALTER ROLE db_owner ADD MEMBER contoso_installer;");
+                var before = Definitions(db);
+                var data = Data(db);
+                using (var identity = new ContainedInstaller(db))
+                {
+                    Migrator(db, pooling: false).Update(MigrationId);
+                    Assert.IsTrue(identity.RanWiden);
+                    AssertWidened(db, before, data);
+                    Migrator(db, pooling: false).Update(PredecessorId);
+                }
+                CollectionAssert.AreEqual(before, Definitions(db));
+                CollectionAssert.AreEqual(data, Data(db));
+            }
+        }
+
+        // EF opens its own connections. Switch only the fixture's migration sessions, before the progress
+        // interceptor can execute the command, so the real installer batches run under the schema DENY.
+        private sealed class ContainedInstaller : DbCommandInterceptor, IDisposable
+        {
+            private readonly string _catalog;
+            public bool RanWiden { get; private set; }
+
+            public ContainedInstaller(ScratchDatabase db)
+            {
+                _catalog = new SqlConnectionStringBuilder(db.ConnectionString).InitialCatalog;
+                DbInterception.Add(this);
+            }
+
+            public override void NonQueryExecuting(DbCommand command, DbCommandInterceptionContext<int> interceptionContext)
+            {
+                if (!(command.Connection is SqlConnection connection) || connection.Database != _catalog) return;
+                using (var change = new SqlCommand("IF USER_NAME() = N'dbo' EXECUTE AS USER = 'contoso_installer'; SELECT USER_NAME();",
+                    connection, (SqlTransaction)command.Transaction))
+                    Assert.AreEqual("contoso_installer", change.ExecuteScalar());
+                if (command.CommandText.Trim() == WidenCopilotInteractionIds.Widen_Sql.Trim()) RanWiden = true;
+            }
+
+            public void Dispose() => DbInterception.Remove(this);
+        }
+
+        [TestMethod]
+        public void AnUnavailableDboContext_StopsTheUpgradeBeforeCheckpointOrGuards()
+        {
+            using (var db = PredecessorWithData("WidenIdsDenied"))
+            {
+                db.Execute(@"CREATE USER contoso_installer WITHOUT LOGIN;
+ALTER ROLE db_owner ADD MEMBER contoso_installer;
+DENY IMPERSONATE ON USER::dbo TO contoso_installer;");
+                var before = Definitions(db);
+                var errors = RunManualScript(db, script => "EXECUTE AS USER = 'contoso_installer';\r\nGO\r\n" + script);
+                StringAssert.Contains(errors.Single(), "as dbo");
+                Assert.AreEqual(0, Stamps(db));
+                Assert.AreEqual(0, LocksLeft(db));
+                CollectionAssert.AreEqual(before, Definitions(db));
+                Assert.IsFalse(WriteIsRefused(db));
+            }
+        }
+
         [TestMethod]
         public void WhatTheUpgradeCouldNotPutBack_StopsItBeforeItChangesAnything()
         {
@@ -181,7 +322,7 @@ CONSTRAINT FK_contoso_graph FOREIGN KEY (session_id, graph_id) REFERENCES dbo.co
 
         /// <summary>The migrations in between create what is still missing.</summary>
         [TestMethod]
-        public void ADatabaseSeveralReleasesBehind_IsNotRefusedForTheTablesItDoesNotHaveYet()
+        public async Task ADatabaseSeveralReleasesBehind_ChecksTheFutureContentTablesBeforeStoppingAnything()
         {
             using (var db = ScratchDatabase.Create("WidenIdsOlder"))
             {
@@ -189,6 +330,24 @@ CONSTRAINT FK_contoso_graph FOREIGN KEY (session_id, graph_id) REFERENCES dbo.co
                 Assert.IsNull(db.Scalar("SELECT OBJECT_ID(N'conversation_content.interaction_bodies')"));
 
                 StringAssert.StartsWith(Preflight(db).Single(), "Information: ");
+                db.Execute(@"CREATE USER contoso_installer WITHOUT LOGIN;
+ALTER ROLE db_owner ADD MEMBER contoso_installer;
+DENY IMPERSONATE ON USER::dbo TO contoso_installer;");
+                using (var connection = new SqlConnection(Unpooled(db)))
+                {
+                    await connection.OpenAsync();
+                    using (var change = new SqlCommand("EXECUTE AS USER = 'contoso_installer';", connection))
+                        await change.ExecuteNonQueryAsync();
+                    var logger = new ListLogger();
+                    var installer = new SqlInstallerTasks(new SolutionInstallConfig(), null, null, logger, "Synthetic operator", null);
+                    Task Unexpected() => throw new AssertFailedException("No deployment stage should run.");
+                    var refusal = await Assert.ThrowsExceptionAsync<UnexpectedInstallException>(() =>
+                        ConfigureAzureComponentsTasks.RunUpgradeDeploymentAsync(true, true,
+                            Unexpected, Unexpected, Unexpected, Unexpected, Unexpected, Unexpected, logger,
+                            preflight: async () => installer.CheckUpgradeEstimate(await InteractionIdsUpgradeEstimate.ReadAsync(connection, CancellationToken.None))));
+                    StringAssert.Contains(refusal.Message, "as dbo");
+                    Assert.IsNull(db.Scalar("SELECT OBJECT_ID(N'dbo.copilot_interaction_id_upgrade')"));
+                }
             }
         }
 
@@ -293,25 +452,75 @@ EXEC (@sql);");
         }
 
         /// <summary>The installer can be newer than the build it downloads, which is the one that makes the upgrade.</summary>
-        [DataTestMethod]
-        [DataRow("\0Common.Entities.Migrations\0CheckpointCopilotTurnRepair\0", false)]
-        [DataRow("\0Common.Entities.Migrations\0WidenCopilotInteractionIds\0", true)]
-        public async Task TheCheckBeforeTheUpgrade_IsMadeOnlyForABuildThatMakesTheUpgrade(string typeNames, bool made)
+        [TestMethod]
+        public async Task Preflight_RejectsUnpatchedPackagesAndAnOlderBuildAfterAnInterruptedUpgrade()
         {
             var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "WidenIds-" + Guid.NewGuid()));
             try
             {
-                File.WriteAllBytes(Path.Combine(folder.FullName, "Common.Entities.dll"), System.Text.Encoding.ASCII.GetBytes(typeNames));
-                var log = new ListLogger();
+                var assembly = Path.Combine(folder.FullName, "Common.Entities.dll");
+                var tasks = new SqlInstallerTasks(new SolutionInstallConfig(), new FileInfo(Path.Combine(folder.FullName, "Contoso.exe")),
+                    null, new ListLogger(), "Synthetic operator", null);
+                using (var db = ScratchDatabase.Create("WidenBuild"))
+                {
+                    File.WriteAllText(assembly, "\0Common.Entities.Migrations\0CheckpointCopilotTurnRepair\0");
+                    await tasks.CheckDatabaseSizeBeforeUpgradeAsync(db.ConnectionString);
+                    db.Execute("CREATE TABLE dbo.copilot_interaction_id_upgrade (seq int);");
+                    var old = await Assert.ThrowsExceptionAsync<UnexpectedInstallException>(() => tasks.CheckDatabaseSizeBeforeUpgradeAsync(db.ConnectionString));
+                    StringAssert.Contains(old.Message, "too old");
 
-                await new SqlInstallerTasks(new SolutionInstallConfig(), new FileInfo(Path.Combine(folder.FullName, "Contoso.exe")), null, log, "Synthetic operator", null)
-                    .CheckDatabaseSizeBeforeUpgradeAsync("not a connection string");
+                    File.WriteAllText(assembly, "\0Common.Entities.Migrations\0WidenCopilotInteractionIds\0");
+                    var unpatched = await Assert.ThrowsExceptionAsync<UnexpectedInstallException>(() => tasks.CheckDatabaseSizeBeforeUpgradeAsync(db.ConnectionString));
+                    StringAssert.Contains(unpatched.Message, "SQL error 229");
 
-                Assert.AreEqual(made, log.Lines.Any(line => line.StartsWith("Warning: Could not estimate")), string.Join("\n", log.Lines));
+                    File.Copy(typeof(WidenCopilotInteractionIds).Assembly.Location, assembly, true);
+                    db.Execute("DROP TABLE dbo.copilot_interaction_id_upgrade;");
+                    await tasks.CheckDatabaseSizeBeforeUpgradeAsync(db.ConnectionString);
+                    var unreadable = await Assert.ThrowsExceptionAsync<UnexpectedInstallException>(() =>
+                        tasks.CheckDatabaseSizeBeforeUpgradeAsync("ContosoInvalidSetting=invalid"));
+                    StringAssert.Contains(unreadable.Message, "Nothing was paused or stopped");
+                    Assert.IsFalse(unreadable.Message.Contains("ContosoInvalidSetting"));
+                }
             }
             finally
             {
                 folder.Delete(true);
+            }
+        }
+
+        [TestMethod]
+        public void DownloadedUpgrader_DoesNotStartWhenTheReadinessCheckFails()
+        {
+            var lines = new List<string>();
+            var refusal = Assert.ThrowsException<UnexpectedInstallException>(() =>
+                DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo(), lines.Add,
+                    () => throw new InvalidOperationException("synthetic connection details")));
+            StringAssert.Contains(refusal.Message, "stage=preflight outcome=Failed");
+            Assert.IsFalse(lines.Any(line => line.Contains("synthetic connection details") || line.Contains("MigrationStarting:")));
+        }
+
+        [TestMethod]
+        public void Installer_RefusesANewerDatabaseAndDoesNotReportSuccessIfTheFinalCheckFails()
+        {
+            using (var db = ScratchDatabase.CreateMigrated("WidenSchemaProof"))
+            {
+                db.Execute($@"INSERT dbo.__MigrationHistory (MigrationId, ContextKey, Model, ProductVersion)
+SELECT '299901010000001_ContosoFuture', ContextKey, Model, ProductVersion FROM dbo.__MigrationHistory WHERE MigrationId = '{MigrationId}';");
+                Assert.AreEqual(1, InitDb(db, out var output));
+                Assert.IsTrue(output.Any(line => line.Contains("stage=before outcome=Failed") && line.Contains("sqlSchemaNewer")));
+                Assert.IsFalse(output.Any(line => line.Contains("MigrationStarting:")));
+                db.Execute("DELETE dbo.__MigrationHistory WHERE MigrationId = '299901010000001_ContosoFuture';");
+
+                output.Clear();
+                Assert.ThrowsException<UnexpectedInstallException>(() =>
+                    DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString }, line =>
+                    {
+                        output.Add(line);
+                        if (line.Contains("migration=ModelValidation stage=apply outcome=Succeeded"))
+                            db.Execute("CREATE TABLE dbo.copilot_interaction_id_upgrade (seq int);");
+                    }));
+                Assert.IsTrue(output.Any(line => line.Contains("stage=after outcome=Failed") && line.Contains("sqlUpgradeUnfinished")));
+                Assert.IsFalse(output.Any(line => line.Contains("Database initialised successfully")));
             }
         }
 
@@ -386,8 +595,10 @@ EXEC (@sql);");
                 Assert.AreEqual(0, Stamps(db));
                 CollectionAssert.AreEqual(before, Definitions(db));
 
-                var second = Task.Run(() => RunManualScript(db, script => script.Replace("EXEC conversation_content.validate_install;",
-                    "EXEC conversation_content.validate_install; IF APPLOCK_MODE(N'public', N'WidenCopilotInteractionIds', N'Session') = N'NoLock' THROW 50000, N'A third run was let in before this one had finished.', 1;")));
+                db.Execute(@"CREATE TRIGGER synthetic_check_lock ON dbo.__MigrationHistory AFTER INSERT AS
+IF APPLOCK_MODE(N'public', N'WidenCopilotInteractionIds', N'Session') <> N'Exclusive'
+ THROW 59999, N'The upgrade must still hold its lock when it stamps history.', 1;");
+                var second = Task.Run(() => RunManualScript(db));
                 for (var i = 0; i < 300 && Convert.ToInt32(db.Scalar("SELECT COUNT(*) FROM sys.dm_tran_locks WHERE resource_type = 'APPLICATION' AND request_status = 'WAIT' AND resource_database_id = DB_ID()")) == 0; i++)
                     await Task.Delay(100);
                 Assert.IsFalse(second.IsCompleted, "The second run waits.");
@@ -395,6 +606,7 @@ EXEC (@sql);");
 
                 first.Close();
                 Assert.AreEqual(0, (await second).Count, "The second run finishes the upgrade once the first is gone.");
+                db.Execute("DROP TRIGGER dbo.synthetic_check_lock;");
                 AssertWidened(db, before, data);
                 Assert.AreEqual(1, Stamps(db));
                 Assert.AreEqual(0, Convert.ToInt32(db.Scalar("SELECT COUNT(*) FROM sys.dm_tran_locks WHERE resource_type = 'APPLICATION' AND resource_database_id = DB_ID()")), "The lock is given back.");
@@ -814,10 +1026,13 @@ GRANT EXECUTE ON conversation_content.read_thread TO contoso_readers;");
             }
         }
 
-        private static DbMigrator Migrator(ScratchDatabase db) => new DbMigrator(new MigrationConfiguration
+        private static DbMigrator Migrator(ScratchDatabase db, bool pooling = true) => new DbMigrator(new MigrationConfiguration
         {
-            TargetDatabase = new DbConnectionInfo(db.ConnectionString, "Microsoft.Data.SqlClient")
+            TargetDatabase = new DbConnectionInfo(pooling ? db.ConnectionString : Unpooled(db), "Microsoft.Data.SqlClient")
         });
+
+        private static string Unpooled(ScratchDatabase db) => new SqlConnectionStringBuilder(db.ConnectionString)
+            { Pooling = false, MultipleActiveResultSets = false }.ConnectionString;
 
         /// <summary>What the installer's check before the upgrade logs for this database.</summary>
         private static List<string> Preflight(ScratchDatabase db)
@@ -871,10 +1086,10 @@ GRANT EXECUTE ON conversation_content.read_thread TO contoso_readers;");
         }
 
         /// <summary>The upgrade as an installer runs it in the build it downloaded: its exit code and its output.</summary>
-        private static int InitDb(ScratchDatabase db, out List<string> output)
+        private static int InitDb(ScratchDatabase db, out List<string> output, bool pooling = true)
         {
             var lines = output = new List<string>();
-            return InitDbCommand.Run(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString }.ToBase64(), (line, isError) => lines.Add(line));
+            return InitDbCommand.Run(new DatabaseUpgradeInfo { ConnectionString = pooling ? db.ConnectionString : Unpooled(db) }.ToBase64(), (line, isError) => lines.Add(line));
         }
 
         private static string IdType(ScratchDatabase db) =>
@@ -935,7 +1150,7 @@ VALUES (N'synthetic-write', 1, 1, '20260102', 1, 1, 0, 0, 0, 0);", connection, t
                 script = changed;
             }
             var errors = new List<string>();
-            using (var connection = new SqlConnection(new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false }.ConnectionString))
+            using (var connection = new SqlConnection(Unpooled(db)))
             {
                 connection.Open();
                 foreach (var batch in Regex.Split(script, @"^\s*GO\s*$", RegexOptions.Multiline).Where(b => !string.IsNullOrWhiteSpace(b)))

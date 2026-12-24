@@ -19,6 +19,23 @@ namespace Web.AnalyticsWeb
             RouteConfig.RegisterRoutes(RouteTable.Routes);
             GlobalConfiguration.Configure(WebApiConfig.Register);
 
+            // Keep the health page reachable even if SQL is unavailable during startup.
+            HostingEnvironment.QueueBackgroundWorkItem(async token =>
+            {
+                try
+                {
+                    var config = new Common.Entities.Config.AppConfig();
+                    var logger = new DataUtils.AnalyticsLogger(config.AppInsightsConnectionString, "Web startup");
+                    await Common.Entities.Health.DefaultRuntimeHealth.CheckRuntimeSchemaAsync(
+                        config.ConnectionStrings.DatabaseConnectionString, logger, token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Trace.TraceError("STARTUP-SCHEMA-CHECK: outcome=Unknown exceptionType={0}", ex.GetType().Name);
+                }
+            });
+
             // Starts again a User scope purge the previous process was running, when purge records are kept in Azure
             // Table storage (in memory there is nothing to resume). In the background, and it never fails start-up.
             Models.UserScope.UserScopePurgeRunner.Instance.ResumeInterrupted();

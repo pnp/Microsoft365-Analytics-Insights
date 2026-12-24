@@ -323,6 +323,7 @@ namespace Web.AnalyticsWeb.Models.Health
                 CopilotInteractionIdCapacityWarning = summary.CopilotInteractionIdUsedPercent >= CopilotInteractionIdWarningPercent,
                 CopilotInteractionIdCapacityExhausted = summary.CopilotInteractionIdUsedPercent >= 100m,
                 SchemaUpToDate = cfg.SchemaUpToDate,
+                SchemaIssueKey = cfg.SchemaIssueKey,
                 PendingMigrationCount = cfg.PendingMigrations?.Count ?? 0,
                 SqlCapacityExceptions24h = exceptions.SqlCapacityExceptions24h,
                 CallsImportEnabled = cfg.CallsImportEnabled,
@@ -407,8 +408,10 @@ namespace Web.AnalyticsWeb.Models.Health
             // __MigrationHistory. Does NOT apply anything.
             try
             {
-                section.PendingMigrations = (await _dataSource.GetPendingMigrationsAsync()).ToList();
-                section.SchemaUpToDate = section.PendingMigrations.Count == 0;
+                var state = await _dataSource.GetSchemaAsync(config.ConnectionStrings?.DatabaseConnectionString, cancellationToken);
+                section.PendingMigrations = state.PendingMigrations.ToList();
+                section.SchemaIssueKey = state.IssueKey;
+                section.SchemaUpToDate = state.Current;
             }
             catch (Exception ex)
             {
@@ -453,6 +456,7 @@ namespace Web.AnalyticsWeb.Models.Health
             {
                 NowUtc = section.LoadedAtUtc,
                 SchemaUpToDate = section.SchemaUpToDate,
+                SchemaIssueKey = section.SchemaIssueKey,
                 PendingMigrationCount = section.PendingMigrations.Count,
                 CallsImportEnabled = section.CallsImportEnabled,
                 WebhookState = section.WebhookState,
