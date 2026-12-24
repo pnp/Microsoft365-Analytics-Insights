@@ -757,6 +757,23 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        [DataRow(true, "defaultHealth.sqlUpgradeUnfinished")]
+        [DataRow(false, "defaultHealth.sqlSchemaNewer")]
+        public async Task Config_ZeroPendingDoesNotHideAnUnfinishedOrNewerSchema(bool checkpoint, string reason)
+        {
+            var source = new FakeHealthDataSource
+            {
+                Schema = new Common.Entities.Health.SqlSchemaState(new[] { "a" }, new[] { "a", "b" }, checkpoint)
+            };
+            var section = await Build(source, new InMemoryHealthCache()).LoadConfigAsync(new TestsAppConfig());
+            Assert.AreEqual(false, section.SchemaUpToDate);
+            Assert.AreEqual(0, section.PendingMigrations.Count);
+            Assert.AreEqual(reason, section.SchemaIssueKey);
+            Assert.AreEqual("Unhealthy", section.Status);
+            CollectionAssert.Contains(section.Reasons, reason);
+        }
+
+        [TestMethod]
         public async Task Config_PendingMigrations_MeanTheSchemaIsBehindTheBuild()
         {
             var source = new FakeHealthDataSource

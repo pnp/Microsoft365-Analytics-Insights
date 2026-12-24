@@ -1,6 +1,8 @@
 /*
 202612221200001_WidenCopilotInteractionIds
 Run as dbo or a member of db_owner, outside a transaction, after 202612190940001_CheckpointCopilotTurnRepair.manual.sql.
+The conversation_content column and product foreign key changes run as dbo for those statements only. If the account cannot use that
+context, have a DBA run the script as dbo. Do not remove the schema DENY or disable the upgrade write guards.
 
 Changes dbo.copilot_interactions.id from int to bigint, with every column, table type and procedure that holds the same
 ID, so that a very large tenant cannot run out of IDs at 2,147,483,647 interactions. A capacity change: no row is
@@ -15,7 +17,8 @@ higher tier for the length of the upgrade shortens it: with 1 million synthetic 
 indexes) it took 15 minutes on S2 and 2.5 minutes on P2, and wrote 1.8 GB of log. It needs free space of about 1.2 times
 the largest of the tables, or up to 1.9 times if that is conversation_content.interaction_bodies. An empty or small
 database takes seconds.
-If it stops part way, run it again: it carries on from where it stopped. Until it finishes, writes to the interaction
+If it stops part way, close the SQL session to release its lock, fix the cause and run it again in a new session:
+it carries on from where it stopped. Until it finishes, writes to the interaction
 tables fail with a message that names this upgrade. Safe to re-run after it has finished.
 */
 SET NOCOUNT ON;
@@ -84,6 +87,17 @@ END;
 -- Refuse, before changing anything, whatever the steps below could not put back exactly as it was.
 SELECT TOP (1) @problem = table_name + N'.' + QUOTENAME(column_name) + N' is ' + ISNULL(type_name, N'missing') + N', not int or bigint.'
 FROM @columns WHERE type_name IS NULL OR type_name NOT IN (N'int', N'bigint') ORDER BY table_name;
+-- Row rewrites need SELECT and UPDATE; restoring trusted foreign keys needs SELECT even after all columns
+-- have changed. The public DENY applies to contained db_owner members too.
+IF @problem IS NULL AND USER_NAME() <> N'dbo'
+BEGIN
+ BEGIN TRY
+  EXEC (N'SET NOCOUNT ON;') AS USER = 'dbo';
+ END TRY
+ BEGIN CATCH
+  SET @problem = N'the upgrade account cannot run the conversation_content column and foreign key changes as dbo. Have a DBA run this migration as dbo in the maintenance window. Keep the schema DENY and any upgrade write guards in place.';
+ END CATCH;
+END;
 IF @problem IS NULL
  SELECT TOP (1) @problem = N'the foreign key ' + QUOTENAME(fk.name) + N' on ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + N'.'
    + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + N' is not part of this product and depends on a column or key that this upgrade changes. Drop it, change its column to ' + @target + N' after the upgrade if it holds one of these IDs, then create it again.'
@@ -369,19 +383,30 @@ SET XACT_ABORT ON;
 DECLARE @target sysname = N'bigint', @kind varchar(10), @table nvarchar(300), @name sysname, @nullability nvarchar(10), @sql nvarchar(max), @message nvarchar(2048);
 IF OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL
  RETURN;
-DECLARE @todo TABLE (table_name nvarchar(300) COLLATE CATALOG_DEFAULT NOT NULL, object_id int NOT NULL, column_name sysname COLLATE CATALOG_DEFAULT NOT NULL, nullability nvarchar(10) NOT NULL);
-INSERT @todo (table_name, object_id, column_name, nullability)
-SELECT w.table_name, s.object_id, w.object_name, w.create_sql
-FROM dbo.copilot_interaction_id_upgrade w JOIN sys.columns s ON s.object_id = OBJECT_ID(w.table_name) AND s.name = w.object_name
-WHERE w.kind = 'COLUMN' AND TYPE_NAME(s.user_type_id) <> @target;
+-- Build the ALTER statements only from the fixed migration list and live metadata, never checkpoint SQL.
+-- CATALOG_DEFAULT: on Azure SQL the names in the catalog can have another collation than the database.
+DECLARE @columns TABLE (table_name nvarchar(300) COLLATE CATALOG_DEFAULT NOT NULL, column_name sysname COLLATE CATALOG_DEFAULT NOT NULL,
+ object_id int NULL, column_id int NULL, type_name sysname COLLATE CATALOG_DEFAULT NULL, PRIMARY KEY (table_name, column_name));
+INSERT @columns (table_name, column_name) VALUES
+ (N'[dbo].[copilot_interactions]', N'id'),
+ (N'[dbo].[copilot_interaction_keywords]', N'id'),
+ (N'[dbo].[copilot_interaction_keywords]', N'interaction_id'),
+ (N'[dbo].[copilot_prompt_classifications]', N'interaction_id'),
+ (N'[conversation_content].[interaction_bodies]', N'interaction_id'),
+ (N'[conversation_content].[response_summaries]', N'interaction_id'),
+ (N'[conversation_content].[read_audit]', N'cursor_in_interaction_id'),
+ (N'[conversation_content].[read_audit]', N'cursor_out_interaction_id');
+UPDATE c SET object_id = s.object_id, column_id = s.column_id, type_name = TYPE_NAME(s.user_type_id)
+FROM @columns c JOIN sys.columns s ON s.object_id = OBJECT_ID(c.table_name, N'U') AND s.name = c.column_name;
+DELETE FROM @columns WHERE type_name = @target;
 
 -- Only what is recorded is dropped, and only on a table that is not finished: a second run must not drop what the first rebuilt.
 DECLARE drops CURSOR LOCAL STATIC FORWARD_ONLY READ_ONLY FOR
  SELECT w.kind, w.table_name, w.object_name
  FROM dbo.copilot_interaction_id_upgrade w
  WHERE (w.kind = 'FOREIGNKEY' AND EXISTS (SELECT 1 FROM sys.foreign_keys fk WHERE fk.parent_object_id = OBJECT_ID(w.table_name) AND fk.name = w.object_name
-          AND EXISTS (SELECT 1 FROM @todo t WHERE t.object_id IN (fk.parent_object_id, fk.referenced_object_id))))
-  OR (w.table_name IN (SELECT table_name FROM @todo)
+          AND EXISTS (SELECT 1 FROM @columns t WHERE t.object_id IN (fk.parent_object_id, fk.referenced_object_id))))
+  OR (w.table_name IN (SELECT table_name FROM @columns)
       AND ((w.kind = 'STATISTICS' AND EXISTS (SELECT 1 FROM sys.stats s WHERE s.object_id = OBJECT_ID(w.table_name) AND s.name = w.object_name))
         OR (w.kind IN ('CONSTRAINT', 'INDEX') AND EXISTS (SELECT 1 FROM sys.indexes i WHERE i.object_id = OBJECT_ID(w.table_name) AND i.name = w.object_name))))
  ORDER BY CASE w.kind WHEN 'FOREIGNKEY' THEN 0 ELSE 1 END, w.table_name, w.is_clustered, w.seq DESC;
@@ -400,7 +425,10 @@ END;
 CLOSE drops;
 DEALLOCATE drops;
 
-DECLARE alters CURSOR LOCAL STATIC FORWARD_ONLY READ_ONLY FOR SELECT table_name, column_name, nullability FROM @todo ORDER BY table_name, column_name;
+DECLARE alters CURSOR LOCAL STATIC FORWARD_ONLY READ_ONLY FOR
+ SELECT c.table_name, c.column_name, CASE WHEN s.is_nullable = 1 THEN N' NULL' ELSE N' NOT NULL' END
+ FROM @columns c JOIN sys.columns s ON s.object_id = c.object_id AND s.column_id = c.column_id
+ ORDER BY c.table_name, c.column_name;
 OPEN alters;
 WHILE 1 = 1
 BEGIN
@@ -409,7 +437,12 @@ BEGIN
  SET @message = N'WidenCopilotInteractionIds: changing ' + @table + N'.' + QUOTENAME(@name) + N' to ' + @target + N'.';
  RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
  SET @sql = N'ALTER TABLE ' + @table + N' ALTER COLUMN ' + QUOTENAME(@name) + N' ' + @target + @nullability;
- EXEC sys.sp_executesql @sql;
+ IF PARSENAME(@table, 2) = N'conversation_content' AND USER_NAME() <> N'dbo'
+  EXEC (@sql) AS USER = 'dbo';
+ ELSE
+  EXEC sys.sp_executesql @sql;
+ SET @message = N'WidenCopilotInteractionIds: changed ' + @table + N'.' + QUOTENAME(@name) + N' to ' + @target + N'.';
+ RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
 END;
 CLOSE alters;
 DEALLOCATE alters;
@@ -474,7 +507,7 @@ GO
 GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
-DECLARE @table nvarchar(300), @name sysname, @sql nvarchar(max), @message nvarchar(2048);
+DECLARE @table nvarchar(300), @name sysname, @sql nvarchar(max), @message nvarchar(2048), @contentKey nvarchar(max);
 IF OBJECT_ID(N'dbo.copilot_interaction_id_upgrade', N'U') IS NULL
  RETURN;
 DECLARE links CURSOR LOCAL STATIC FORWARD_ONLY READ_ONLY FOR
@@ -488,7 +521,16 @@ BEGIN
  IF @@FETCH_STATUS <> 0 BREAK;
  SET @message = N'WidenCopilotInteractionIds: creating the foreign key ' + QUOTENAME(@name) + N' on ' + @table + N'.';
  RAISERROR(N'%s', 0, 1, @message) WITH NOWAIT;
- EXEC sys.sp_executesql @sql;
+ -- Only the two product definitions may run as dbo, never SQL read from the checkpoint.
+ SET @contentKey = N'ALTER TABLE ' + CASE @table
+  WHEN N'[conversation_content].[interaction_bodies]' THEN N'[conversation_content].[interaction_bodies]'
+  WHEN N'[conversation_content].[response_summaries]' THEN N'[conversation_content].[response_summaries]' END
+  + N' WITH CHECK ADD CONSTRAINT ' + QUOTENAME(@name)
+  + N' FOREIGN KEY ([interaction_id]) REFERENCES [dbo].[copilot_interactions] ([id]) ON DELETE CASCADE ON UPDATE NO ACTION';
+ IF USER_NAME() <> N'dbo' AND @sql COLLATE Latin1_General_100_BIN2 = @contentKey
+  EXEC (@contentKey) AS USER = 'dbo';
+ ELSE
+  EXEC sys.sp_executesql @sql;
 END;
 CLOSE links;
 DEALLOCATE links;
@@ -1958,6 +2000,14 @@ IF @@ERROR <> 0 OR APPLOCK_MODE(N'public', N'WidenCopilotInteractionIds', N'Sess
 GO
 
 -- Step 17 of 17: check the conversation content objects.
+-- EF's last batch releases one reference. Keep a second one until this script has stamped history.
+DECLARE @hold int;
+EXEC @hold = sys.sp_getapplock @Resource = N'WidenCopilotInteractionIds', @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = 0;
+IF @hold < 0
+BEGIN
+    RAISERROR(N'WidenCopilotInteractionIds: NOT stamped - could not retain the upgrade lock.', 16, 1);
+    SET NOEXEC ON;
+END;
 GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -2010,6 +2060,8 @@ END;
 GO
 SET NOEXEC OFF;
 GO
--- After a failure this session still holds the lock that keeps a second run out.
+-- Validation may have failed before releasing its reference.
+IF APPLOCK_MODE(N'public', N'WidenCopilotInteractionIds', N'Session') <> N'NoLock'
+    EXEC sys.sp_releaseapplock @Resource = N'WidenCopilotInteractionIds', @LockOwner = N'Session';
 IF APPLOCK_MODE(N'public', N'WidenCopilotInteractionIds', N'Session') <> N'NoLock'
     EXEC sys.sp_releaseapplock @Resource = N'WidenCopilotInteractionIds', @LockOwner = N'Session';
