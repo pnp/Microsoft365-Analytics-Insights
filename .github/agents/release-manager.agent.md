@@ -21,7 +21,8 @@ Never reuse one body unchanged for both audiences.
    Azure plans and validation summaries must also omit real environment metadata; keep subscriptions, tenants, regions, resource names/IDs, URLs, CIDRs, deployment timestamps/results and production failures out-of-band.
 5. **Refuse to release a partially translated portal.** If the release diff touches `src/AnalyticsEngine/Web/Scripts/portal`, the portal's translation checks must be green *before* you write the PR — see *Verify the portal is fully translated* below. A half-translated portal is a customer-visible defect that no amount of release-note wording can excuse, and it is invisible in a diff: the English still renders, just in the middle of a Spanish page. This is a **blocker**, not a note.
 6. **Issues are only closable when the fix reaches `main`.** PRs into `dev` say "Addresses #N", never "Fixes #N". Close issues only after the release PR is merged.
-7. **Include the commit trailer** on every commit:
+7. **Never publish a release with a migration until its upgrade from the previous published stable is proven**, with SQL authentication **and** with Microsoft Entra authentication. See *Prove the upgrade from the previous stable* below. This is a **blocker**, and permission to publish does not waive it: if a run is missing, say which one and ask.
+8. **Include the commit trailer** on every commit:
    `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`
 
 ## How releases work here
@@ -79,6 +80,32 @@ git --no-pager diff --name-only --diff-filter=A origin/main origin/dev -- '*.sql
 - For each file the last command lists that is not named `repair_*.sql`, read its header. If the script repairs data that older builds wrote, it is a repair script under the wrong name, and the `repair_*.sql` check misses it. Have it renamed in its feature branch (see *Data repairs outside a migration* in `src/AnalyticsEngine/.github/copilot-instructions.md`). Anything else, such as the importer's merge scripts, is not attached.
 - `CONFIG_VERSION` changed ⇒ tell admins to re-open and re-save their configuration, and confirm older config files still load.
 - No hits ⇒ you may state "no migrations / no config-schema change / no maintenance window" — and say it **prominently**, because it makes the upgrade trivial.
+
+#### Prove the upgrade from the previous stable
+
+**Mandatory for every release with a migration, and a blocker without it.** The rule and the reasons are in `.github/copilot-instructions.md` → *Releases*. Run it on the exact commit being released, and again if a migration or the upgrade code changes afterwards.
+
+1. **LocalDB, SQL authentication.** Check that `PreviousStableMigrationId` in `UpgradeFromPreviousStableTests` is the newest migration in the last *published* stable, not a draft, then build Release and run:
+
+   ```powershell
+   cd src\AnalyticsEngine\Tests.UnitTests
+   .\Run-IsolatedSqlTests.ps1 -Filter "FullyQualifiedName~UpgradeFromPreviousStableTests"
+   ```
+
+2. **Azure SQL, Entra and SQL authentication.** Make one disposable copy for each run, by copying or restoring a development database that is still at the previous stable's schema and holds data. Never point the test at a database anyone uses. Name each copy in its variable and run the same class with `vstest.console.exe`:
+
+   | Variable | Sign-in | Route |
+   |---|---|---|
+   | `UPGRADE_TEST_ENTRA_INSTALLER_DB` | Entra | the installer |
+   | `UPGRADE_TEST_ENTRA_MANUAL_DB` | Entra | the manual scripts, in order |
+   | `UPGRADE_TEST_SQL_INSTALLER_DB` | SQL user id and password | the installer |
+   | `UPGRADE_TEST_SQL_MANUAL_DB` | SQL user id and password | the manual scripts, in order |
+
+   The Entra runs use the Azure CLI's sign-in. If that account is the server's administrator it is `dbo`, so set `UPGRADE_TEST_ENTRA_USER` to a database user that is a member of `db_owner`.
+3. **Read the results.** *Skipped* means that run has not been done. The test fails, rather than passing, if the account is `dbo`.
+4. **Delete the copies**, and put the results in the release PR: sign-in, route, engine, pass or fail, and time per migration. Leave out server, database and account names, and row counts.
+
+A server that accepts only Entra sign-ins can't do the SQL runs. Don't change a policy or a server setting to get round that. Say which runs are missing and ask.
 
 #### Verify every new external call exists
 
@@ -217,7 +244,7 @@ The `dev`→`main` PR is the first independent technical review of the combined 
 
 1. Exact base/head SHAs and current diff/file counts.
 2. Technical implementation summary by subsystem.
-3. Tests, benchmark evidence and migration/manual-script proof.
+3. Tests, benchmark evidence and migration/manual-script proof, including the result of *Prove the upgrade from the previous stable* for each sign-in, route and engine.
 4. **Evidence that every new external call exists**: for each one, the `$metadata` element or Microsoft Learn reference that names it, or "no new external calls" (see *Verify every new external call exists*).
 5. **Installer prerequisites coverage**: each new feature with its prerequisites entry, or "no new prerequisites" (see *Verify the installer prerequisites cover every new feature*).
 6. Explicit database, fresh-install schema and installer-config effects, including each standalone repair script and the existing rows it changes.
@@ -260,7 +287,7 @@ The auto-generated "What's Changed" list is not acceptable as final notes. Prepa
    - **"Byte-identical" means identical to the git blob at the release's target commit.** The repository stores these scripts with LF line endings, but a Windows clone with `core.autocrlf=true` checks them out with CRLF. So uploading the working-tree copy attaches a file that doesn't match. Export each script with `git cat-file blob`, then check every SQL asset with the commands under *Useful commands*.
 6. Replace the generated release text with the admin notes (`gh release edit <tag> --notes-file ...`), then read the release back to confirm the update stuck.
 7. Close the issues the release brought into `main`, each with a comment naming the build number and summarising what shipped. Leave partially-addressed issues open with a comment stating precisely what remains and why.
-8. **Never publish a draft** without being asked — the `PUBLISH_RELEASES` gate is deliberate. As soon as the stable release is published — by you with permission, or by a maintainer — **delete every testing build and every draft release numbered below it**, release and tag, without asking: see *Retire superseded releases*.
+8. **Never publish a draft** without being asked — the `PUBLISH_RELEASES` gate is deliberate. As soon as the stable release is published — by you with permission, or by a maintainer — **delete every testing build and every draft release numbered below it**, release and tag, without asking: see *Retire superseded releases*. If the release had migrations, also open a PR to `dev` that sets `PreviousStableMigrationId` in `UpgradeFromPreviousStableTests` to its newest one.
 9. **Forward-port the release into `net10`** — see the next section. The release is not done until this is either completed or explicitly deferred by the user.
 10. Report: build number, draft/published state, standard asset verification, manual SQL and repair-script asset verification, **portal translation gate result**, issues closed, **testing builds and drafts deleted**, `net10` sync state, and anything still open.
 
