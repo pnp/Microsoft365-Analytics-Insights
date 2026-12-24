@@ -250,6 +250,45 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task InteractionHistory_StopsBeforeGraphAndEnrichmentUntilUpgradeFinishes_OtherSectionsContinue()
+        {
+            using (var db = ScratchDatabase.CreateMigrated("HistoryReadiness"))
+            {
+                var settings = MetadataSettings();
+                settings.ConnectionStrings = new AppConnectionStrings { DatabaseConnectionString = db.ConnectionString };
+                settings.ImportJobSettings.CopilotInteractionHistory = true;
+                var store = new InMemoryImportLastRunStore();
+                var clock = new FixedClock(DateTime.UtcNow);
+                var history = 0;
+                var reports = 0;
+                var logger = AnalyticsLogger.ConsoleOnlyTracer();
+                var factory = new ProductionGraphImportSectionFactory(logger, settings, null, null, null,
+                    (days, client, scope) => { reports++; return Task.FromResult(true); }, null, clock, store, null,
+                    CancellationToken.None, _ => Task.FromResult(true), _ => { history++; return Task.FromResult(true); });
+                var importer = new GraphImporter(logger, settings, factory, store, clock);
+                const string key = ProductionGraphImportSectionFactory.CopilotInteractionHistoryLastImportedKey;
+
+                db.Execute("CREATE TABLE dbo.copilot_interaction_id_upgrade (seq int);");
+                await importer.GetAndSaveAllGraphData(settings);
+                Assert.AreEqual(0, history, "The Graph and Language import body must not start, even with a stamp.");
+                Assert.IsNull(await store.GetLastRunUtc(key));
+                Assert.AreEqual(1, reports);
+
+                db.Execute(@"DROP TABLE dbo.copilot_interaction_id_upgrade;
+UPDATE dbo.__MigrationHistory SET ContextKey = 'Contoso.Other' WHERE MigrationId = '202612221200001_WidenCopilotInteractionIds';");
+                await importer.GetAndSaveAllGraphData(settings);
+                Assert.AreEqual(0, history, "The last step can remove the checkpoint before validation and stamping.");
+                Assert.IsNull(await store.GetLastRunUtc(key));
+                Assert.AreEqual(2, reports);
+
+                db.Execute("UPDATE dbo.__MigrationHistory SET ContextKey = 'Common.Entities.Migrations.Configuration' WHERE ContextKey = 'Contoso.Other';");
+                await importer.GetAndSaveAllGraphData(settings);
+                Assert.AreEqual(1, history, "The next cycle should recover without a process restart.");
+                Assert.AreEqual(clock.UtcNow, await store.GetLastRunUtc(key));
+            }
+        }
+
+        [TestMethod]
         public async Task UsageReportSection_RunsInTheDeferredPassOnly()
         {
             // Through the production composition AND the real orchestrator, not fakes: the main pass, which the

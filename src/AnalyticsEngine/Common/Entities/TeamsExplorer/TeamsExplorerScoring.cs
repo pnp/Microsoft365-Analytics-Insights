@@ -95,6 +95,11 @@ namespace Common.Entities.TeamsExplorer
 
         /// <summary>Why it matters / what to do, in one sentence.</summary>
         public string Detail { get; }
+
+        // Only the figure in this finding, so the workbook can translate it without parsing English
+        // prose or reaching back into the unprojected inputs. The JSON contract stays unchanged.
+        [JsonIgnore] internal double? SharePct { get; set; }
+        [JsonIgnore] internal int? OwnerlessTeams { get; set; }
     }
 
     /// <summary>
@@ -365,7 +370,7 @@ namespace Common.Entities.TeamsExplorer
                     $"{FormatPercent(afterHours)}% of calls started outside working hours or at the weekend.",
                     "Sustained out-of-hours meeting load is a wellbeing signal worth looking at by "
                     + "department. Note that call times are recorded in UTC, so a genuinely global "
-                    + "tenant will read high here.");
+                    + "tenant will read high here.") { SharePct = afterHours };
             }
 
             if (concentration >= 60)
@@ -375,7 +380,7 @@ namespace Common.Entities.TeamsExplorer
                     "warning",
                     $"The busiest tenth of organisers ran {FormatPercent(concentration)}% of all meetings.",
                     "Meeting organisation is concentrated in a small group. That is normal for a "
-                    + "coordination function, and a bottleneck anywhere else.");
+                    + "coordination function, and a bottleneck anywhere else.") { SharePct = concentration };
             }
 
             return new TeamsJudgement(
@@ -395,7 +400,7 @@ namespace Common.Entities.TeamsExplorer
                     "critical",
                     $"{inputs.OwnerlessTeams:N0} of {inputs.TotalTeams:N0} teams have no recorded owner.",
                     "An ownerless team cannot be governed: nobody can approve membership, manage its "
-                    + "files or archive it when the work ends.");
+                    + "files or archive it when the work ends.") { OwnerlessTeams = inputs.OwnerlessTeams };
             }
 
             var dormant = inputs.TotalTeams - inputs.ActiveTeams;

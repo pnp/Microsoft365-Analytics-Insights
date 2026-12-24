@@ -183,10 +183,29 @@ namespace App.ControlPanel.Engine
 
             bool reachable = false;
             await ExecuteAndReportFailure("SQL connectivity", async () => { reachable = await base.VerifySQL(connectionString); });
+            if (reachable && !savedTarget && !string.IsNullOrWhiteSpace(Config.SQLServerDatabaseName))
+                await ExecuteAndReportFailure("SQL upgrade readiness", () => VerifyUpgradeReadinessAsync(connectionString));
             if (reachable && !savedTarget && AzureSqlTokenAuth.NeedsAccessToken(connectionString)
                 && !string.IsNullOrWhiteSpace(Config.AppServiceWebAppName) && !string.IsNullOrWhiteSpace(Config.SQLServerDatabaseName))
             {
                 await ExecuteAndReportFailure("App Service SQL staging grants", () => VerifyAppServiceDdlGrantsAsync(connectionString));
+            }
+        }
+
+        private async Task VerifyUpgradeReadinessAsync(string connectionString)
+        {
+            var target = new SqlConnectionStringBuilder(connectionString) { InitialCatalog = Config.SQLServerDatabaseName };
+            try
+            {
+                var estimate = await InteractionIdsUpgradeEstimate.ReadAsync(target.ConnectionString, CancellationToken);
+                if (estimate?.Problem != null)
+                    _logger.LogError("The SQL deployment identity cannot complete the interaction ID upgrade: {Problem}", estimate.Problem);
+                if (estimate?.Resuming == true)
+                    _logger.LogWarning("The interaction ID upgrade is running or was interrupted. Check the installer log before resuming. Leave the write guards in place.");
+            }
+            catch (SqlException ex) when (ex.Number == 4060 || ex.Number == 916 || ex.Number == 911)
+            {
+                _logger.LogInformation("The analytics database is not yet accessible to Test Configuration; SQL upgrade readiness was not checked.");
             }
         }
 

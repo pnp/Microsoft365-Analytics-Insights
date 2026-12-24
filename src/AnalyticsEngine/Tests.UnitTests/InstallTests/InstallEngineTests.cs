@@ -390,6 +390,7 @@ namespace Tests.UnitTests
         [DataTestMethod]
         [DataRow("[2000-01-01T00:00:00Z] MigrationSqlProgress: severity=Error sqlError=0; outcome=Failed sqlError=547", LogLevel.Error)]
         [DataRow("[2000-01-01T00:00:00Z] MigrationOutcome: migration=Contoso stage=apply outcome=Failed elapsedMs=100 sqlError=547.", LogLevel.Error)]
+        [DataRow("MigrationSchema: stage=after outcome=Failed pending=0 reason=defaultHealth.sqlUpgradeUnfinished.", LogLevel.Error)]
         [DataRow("[2000-01-01T00:00:00Z] MigrationSqlProgress: severity=Warning sqlError=0; retrying offline.", LogLevel.Warning)]
         [DataRow("[2000-01-01T00:00:00Z] MigrationSqlProgress: severity=Information sqlError=0; starting step=find.", LogLevel.Information)]
         public void DatabaseUpgrade_ChildProgressRetainsFailureAndWarningSeverity(string output, LogLevel expected)

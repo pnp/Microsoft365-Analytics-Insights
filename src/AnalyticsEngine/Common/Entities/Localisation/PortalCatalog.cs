@@ -128,7 +128,8 @@ namespace Common.Entities.Localisation
 
         private static readonly Regex ObjectStart = new Regex(@"^(export\s+)?const \w+(\s*:[^=]+)?\s*=\s*\{\s*$", RegexOptions.CultureInvariant);
         private static readonly Regex ObjectEnd = new Regex(@"^\}(\s+as\s+const)?\s*;\s*$", RegexOptions.CultureInvariant);
-        private static readonly Regex KeyLine = new Regex(@"^'(?<key>[A-Za-z0-9_.\-]+)':\s*(?<rest>.*)$", RegexOptions.CultureInvariant);
+        // Teams meeting buckets include keys such as "<5" and "50+".
+        private static readonly Regex KeyLine = new Regex(@"^'(?<key>[A-Za-z0-9_.<+\-]+)':\s*(?<rest>.*)$", RegexOptions.CultureInvariant);
 
         /// <summary>Reads the entries of one catalog file. Throws <see cref="FormatException"/> on anything it does not recognise.</summary>
         public static Dictionary<string, string> Parse(string source)

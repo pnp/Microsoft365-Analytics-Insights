@@ -198,6 +198,18 @@ namespace Tests.UnitTests.InstallTests
         }
 
         [TestMethod]
+        public void WideInteractionIdsPermissionDenied_ExplainsTheDeploymentIdentityAndKeepsTheGuards()
+        {
+            const string failed = "MigrationOutcome: migration=202612221200001_WidenCopilotInteractionIds stage=apply outcome=Failed elapsedMs=100 exceptionType=SqlException ";
+            var advice = SqlInstallerTasks.KnownUpgradeFailureAdvice(failed + "sqlError=229.\r\n   at Contoso.Upgrade()", null);
+            StringAssert.Contains(advice, "deployment identity");
+            StringAssert.Contains(advice, "Leave the DENY and any write guards in place");
+            Assert.IsFalse(advice.Contains("full transaction log"));
+            Assert.AreEqual(advice, SqlInstallerTasks.KnownUpgradeFailureAdvice(null, failed + "sqlState=5 sqlClass=14 sqlError=229."));
+            Assert.AreNotEqual(advice, SqlInstallerTasks.KnownUpgradeFailureAdvice(failed + "sqlError=2290.\r\nOther: sqlError=229.", null));
+        }
+
+        [TestMethod]
         public void OtherUpgradeFailures_GetNoAdvice()
         {
             Assert.IsNull(MigrationFailureAdvice.For(new Exception("Lock request time out period exceeded.")),

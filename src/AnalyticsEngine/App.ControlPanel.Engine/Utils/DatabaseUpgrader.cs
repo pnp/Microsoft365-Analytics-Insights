@@ -1,6 +1,7 @@
 ﻿using App.ControlPanel.Engine.Entities;
 using App.ControlPanel.Engine.Models;
 using Common.Entities;
+using Common.Entities.Health;
 using Common.Entities.Installer;
 using DataUtils;
 using DataUtils.Sql;
@@ -81,8 +82,37 @@ namespace App.ControlPanel.Engine
             using (var turn = new UpgradeTurn(initInfo.ConnectionString, log))
             {
                 turn.Take();
+                VerifySchema(initInfo.ConnectionString, log, before: true);
                 Upgrade(initInfo, turn, log);
             }
+        }
+
+        private static void VerifySchema(string connectionString, Action<string> log, bool before)
+        {
+            var stage = before ? "before" : "after";
+            SqlSchemaState state;
+            try
+            {
+                state = DefaultRuntimeHealth.ReadSchemaAsync(connectionString, CancellationToken.None).GetAwaiter().GetResult();
+            }
+            catch (SqlException ex) when (before && ex.Number == 4060)
+            {
+                // EF also creates databases. A missing catalog is not a successful readiness check.
+                log?.Invoke("MigrationSchema: stage=before outcome=NotAccessible sqlError=4060. EF will attempt database initialisation.");
+                return;
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"MigrationSchema: stage={stage} outcome=Failed exceptionType={ex.GetType().Name} sqlError={FindSqlError(ex)?.Number}.");
+                throw;
+            }
+            var canProceed = before ? state.CanUpgrade : state.Current;
+            var outcome = canProceed ? (state.Current ? "Current" : "Pending") : "Failed";
+            var health = state.Health();
+            var line = $"MigrationSchema: stage={stage} outcome={outcome} pending={state.PendingMigrations.Count} " +
+                $"firstPending={state.PendingMigrations.FirstOrDefault() ?? "none"} reason={health.ReasonKey}.";
+            log?.Invoke(line);
+            if (!canProceed) throw new UnexpectedInstallException(line + " " + health.Detail);
         }
 
         private static void Upgrade(DatabaseUpgradeInfo initInfo, UpgradeTurn turn, Action<string> log)
@@ -128,6 +158,7 @@ namespace App.ControlPanel.Engine
                     }
                     // Keep EF's final model/snapshot validation and automatic-migration semantics.
                     RunMigrationStep("ModelValidation", () => migrator.Update(), log);
+                    VerifySchema(migrationConnection, log, before: false);
                     log?.Invoke($"--Initializing context...");
                     context.Database.Initialize(true);
 
@@ -193,19 +224,25 @@ namespace App.ControlPanel.Engine
 
         /// <summary>
         /// Stops an upgrade that doesn't fit in the database, or that could lose Teams calls, going by the configuration saved
-        /// with the last install: that is the one whose calls would be lost. Not being able to tell never stops an upgrade.
+        /// with the last install: that is the one whose calls would be lost. A failed preflight is not permission to proceed.
         /// </summary>
         private static void RefuseBeforeStarting(Func<InteractionIdsUpgradeEstimate> readEstimate, Func<bool> couldLoseCalls, Action<string> log)
         {
             string refusal;
             try
             {
-                refusal = readEstimate()?.RefusalForOlderInstaller(couldLoseCalls());
+                var estimate = readEstimate();
+                refusal = estimate?.RefusalForOlderInstaller(!estimate.Resuming && estimate.Problem == null && couldLoseCalls());
+            }
+            catch (SqlException ex) when (ex.Number == 4060)
+            {
+                log?.Invoke("MigrationSchema: stage=preflight outcome=NotAccessible sqlError=4060. EF will attempt database initialisation.");
+                return;
             }
             catch (Exception ex)
             {
-                log?.Invoke($"WARNING: could not check whether the database has room for the upgrade, or whether it is long enough to lose Teams calls ({ex.GetType().Name}: {ex.Message}). Continuing.");
-                return;
+                refusal = $"MigrationSchema: stage=preflight outcome=Failed exceptionType={ex.GetType().Name} sqlError={FindSqlError(ex)?.Number}. " +
+                    "Could not verify SQL upgrade readiness. Check connectivity, deployment permissions and the saved configuration before retrying.";
             }
             if (refusal == null) return;
 
@@ -358,13 +395,21 @@ namespace App.ControlPanel.Engine
             }
             catch (Exception ex)
             {
-                var sqlError = ex as Microsoft.Data.SqlClient.SqlException;
-                var failed = MigrationFailureAdvice.FailedOutcome(migration);
-                log?.Invoke($"[{DateTime.UtcNow:O}] {failed} elapsedMs={elapsed.ElapsedMilliseconds} exceptionType={ex.GetType().Name} sqlError={sqlError?.Number}.");
+                var sqlError = FindSqlError(ex);
+                var failed = $"{MigrationFailureAdvice.FailedOutcome(migration)} elapsedMs={elapsed.ElapsedMilliseconds} exceptionType={ex.GetType().Name} " +
+                    $"sqlState={sqlError?.State} sqlClass={sqlError?.Class} sqlError={sqlError?.Number}.";
+                log?.Invoke($"[{DateTime.UtcNow:O}] {failed}");
                 var advice = MigrationFailureAdvice.For(ex) ?? MigrationFailureAdvice.For(failed);
                 if (advice != null) log?.Invoke($"[{DateTime.UtcNow:O}] MigrationAdvice: migration={migration} {advice}");
                 throw;
             }
+        }
+
+        private static SqlException FindSqlError(Exception error)
+        {
+            for (var current = error; current != null; current = current.InnerException)
+                if (current is SqlException sql) return sql;
+            return null;
         }
 
         /// <summary>

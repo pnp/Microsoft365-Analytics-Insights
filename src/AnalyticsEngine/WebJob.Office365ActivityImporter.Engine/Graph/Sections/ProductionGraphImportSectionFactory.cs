@@ -63,6 +63,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         private readonly IImportLastRunStore _lastRunStore;
         private readonly ActivityReportsImport _activityReportsImport;
         private readonly Func<ManualGraphCallClient, Task<bool>> _importUserMetadata;
+        private readonly Func<ManualGraphCallClient, Task<bool>> _importInteractionHistory;
         private readonly IUserImportScopeProvider _userScopeProvider;
         private readonly CancellationToken _shutdownToken;
 
@@ -115,7 +116,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
         internal ProductionGraphImportSectionFactory(AnalyticsLogger logger, AppConfig settings, GraphAppIndentityOAuthContext graphAppIndentityOAuthContext,
             GraphServiceClient graphClient, ISentEmailMailboxSkipList sentEmailMailboxSkipList, ActivityReportsImport activityReportsImport,
             IAnalyticsDbContextFactory dbContextFactory, IClock clock, IImportLastRunStore lastRunStore, IUserImportScopeProvider userScopeProvider,
-            CancellationToken shutdownToken, Func<ManualGraphCallClient, Task<bool>> importUserMetadata = null)
+            CancellationToken shutdownToken, Func<ManualGraphCallClient, Task<bool>> importUserMetadata = null,
+            Func<ManualGraphCallClient, Task<bool>> importInteractionHistory = null)
         {
             // Deliberately no null guards on logger/settings: GraphImporter's own constructor never had them,
             // and adding them here would move the failure from an NRE inside the import to an
@@ -137,6 +139,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
             _userScopeProvider = userScopeProvider ?? UserImportScopeProvider.Unfiltered();
             _shutdownToken = shutdownToken;
             _importUserMetadata = importUserMetadata ?? ImportUserMetadata;
+            _importInteractionHistory = importInteractionHistory ?? ImportInteractionHistory;
         }
 
         private Task<bool> ImportUserMetadata(ManualGraphCallClient httpClient)
@@ -144,6 +147,29 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
             var userUpdater = new UserMetadataUpdater(_logger, _settings, _graphAppIndentityOAuthContext.Creds, httpClient,
                 clock: _clock, userScopeProvider: _userScopeProvider, lastRunStore: _lastRunStore, shutdownToken: _shutdownToken);
             return userUpdater.InsertAndUpdateDatabaseFromExternalUsers();
+        }
+
+        private async Task<bool> ImportInteractionHistory(ManualGraphCallClient httpClient)
+        {
+            var historyGroupsFilter = new UserGroupsFilterModel(_settings.CopilotInteractionHistoryGroupsFilter);
+            var interactionImporter = new CopilotInteractionHistoryImporter(
+                _logger,
+                _settings,
+                new GraphAiInteractionSourceLoader(httpClient, _graphAppIndentityOAuthContext, _logger),
+                InteractionCognitiveEnricherFactory.Create(_settings, _logger, _clock),
+                // The shared scope, read FAIL-CLOSED: this import never widens when the groups cannot
+                // be resolved, unlike every other import (see UserImportScopePilotGroupMemberResolver).
+                new UserImportScopePilotGroupMemberResolver(_userScopeProvider),
+                _userScopeProvider.Filter,
+                dbContextFactory: _dbContextFactory,
+                clock: _clock,
+                historyGroupResolver: historyGroupsFilter.IsNarrowing
+                    ? new CopilotInteractionHistoryGroupResolver(UserImportScopeProvider.CreateGroupResolverForGraph(_settings, _logger))
+                    : null,
+                historyGroupsFilter: historyGroupsFilter);
+
+            var interactionLog = await interactionImporter.ImportAsync();
+            return interactionLog != null && string.IsNullOrEmpty(interactionLog.Error);
         }
 
         /// <summary>
@@ -243,26 +269,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Sections
                     s => s.CopilotInteractionHistory,
                     async () =>
                     {
-                        var historyGroupsFilter = new UserGroupsFilterModel(_settings.CopilotInteractionHistoryGroupsFilter);
-                        var interactionImporter = new CopilotInteractionHistoryImporter(
-                            _logger,
-                            _settings,
-                            new GraphAiInteractionSourceLoader(httpClient, _graphAppIndentityOAuthContext, _logger),
-                            InteractionCognitiveEnricherFactory.Create(_settings, _logger, _clock),
-                            // The shared scope, read FAIL-CLOSED: this import never widens when the groups cannot
-                            // be resolved, unlike every other import (see UserImportScopePilotGroupMemberResolver).
-                            new UserImportScopePilotGroupMemberResolver(_userScopeProvider),
-                            _userScopeProvider.Filter,
-                            dbContextFactory: _dbContextFactory,
-                            clock: _clock,
-                            // This import's own narrowing, intersected with the shared scope (issue #952).
-                            historyGroupResolver: historyGroupsFilter.IsNarrowing
-                                ? new CopilotInteractionHistoryGroupResolver(UserImportScopeProvider.CreateGroupResolverForGraph(_settings, _logger))
-                                : null,
-                            historyGroupsFilter: historyGroupsFilter);
+                        if (!await Common.Entities.Health.DefaultRuntimeHealth.CheckRuntimeSchemaAsync(
+                            _settings.ConnectionStrings.DatabaseConnectionString, _logger, _shutdownToken, forInteractionHistory: true))
+                            return false;
 
-                        var interactionLog = await interactionImporter.ImportAsync();
-                        return interactionLog != null && string.IsNullOrEmpty(interactionLog.Error);
+                        return await _importInteractionHistory(httpClient);
                     }),
 
                 // Deferred (issue #706): the WebJob starts this in the background, single-flight, once a cycle's main

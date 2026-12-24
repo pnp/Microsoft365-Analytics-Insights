@@ -100,9 +100,11 @@
     private endpoint), or why it returns 403.
 
 .PARAMETER RunDbUpgrade
-    After deploying content, run the database schema upgrade (EF migrations + custom SQL
+    Before deploying content, run the database schema upgrade (EF migrations + custom SQL
     scripts, plus org-URL seeding when -OrgUrls is supplied) inside the App Service as a
-    triggered web-job.
+    triggered web-job. If the upgrade fails or is declined, no website or continuous
+    web-job content is uploaded. Pause the continuous importers separately and keep
+    them paused until the matching content is deployed.
 
     The web-job is assembled on the fly from ControlPanelApp.zip (the signed
     AnalyticsInstaller.exe release asset) plus a PowerShell run.ps1 wrapper, deployed
@@ -116,8 +118,9 @@
 
     Requires the App Service 'SPOInsightsEntities' connection string to be already
     configured (Portal -> Configuration -> Connection strings). The connection string
-    identity must have DDL rights (ALTER TABLE, CREATE TABLE, etc.) as migrations may
-    run schema changes.
+    identity must already be authorised to apply the migrations. Do not elevate the
+    runtime identity for an upgrade. If it lacks the required permissions, have a DBA
+    upgrade the database separately, then deploy content without -RunDbUpgrade.
 
     This switch can be combined with -SkipWebsite/-SkipWebJobs to run only the DB upgrade
     without deploying web-job or website content (e.g. when binaries were already deployed
@@ -1130,26 +1133,21 @@ function Invoke-DbUpgrade {
     Invoke-KuduZipDeploy -ScmHost $ScmHost -Headers $Headers -RemotePath $jobPath -ZipPath $dbZipPath
     Write-Ok "  $jobName web-job deployed."
 
-    # Record any pre-existing run ids so we can tell the run we are about to trigger apart from
-    # a historical run left over from a previous (e.g. failed) attempt, and never report a stale
-    # run's result.
-    $priorRunIds = @()
-    try {
-        $existing = Invoke-RestMethod -Method Get -Uri $historyUri -Headers $Headers -TimeoutSec 30
-        if ($existing.PSObject.Properties['runs']) { $priorRunIds = @($existing.runs | ForEach-Object { $_.id }) }
-    } catch { }
-
-    # Trigger the job.
+    # Kudu's Location identifies this invocation. A first deployment may have no history yet,
+    # and the latest history entry may belong to a different deployment.
     Write-Info "Triggering $jobName web-job..."
     $triggerUri = "https://$ScmHost/api/triggeredwebjobs/$jobName/run"
     try {
-        Invoke-RestMethod -Method Post -Uri $triggerUri -Headers $Headers -TimeoutSec 30 | Out-Null
+        $trigger = Invoke-WebRequest -Method Post -Uri $triggerUri -Headers $Headers -TimeoutSec 30 -UseBasicParsing
     } catch {
-        $status = Get-HttpStatus $_
-        if ($status -eq 200 -or $status -eq 202) { <# success: some hosts return 200 instead of 202 #> }
-        else { throw "Failed to trigger $jobName web-job: $(Get-ExceptionSummary $_)" }
+        throw "Could not confirm the $jobName trigger. Check Kudu before retrying: $(Get-ExceptionSummary $_)"
     }
-    Write-Ok "  $jobName web-job triggered."
+    $location = [string](@($trigger.Headers['Location'])[0])
+    if ($location -notmatch '/triggeredwebjobs/DbUpgrade/history/([a-z0-9_-]+)/?(?:\?.*)?$') {
+        throw "Kudu did not identify the $jobName run. It may still be running. Check Kudu before retrying."
+    }
+    $runId = $Matches[1]
+    Write-Ok "  $jobName web-job triggered (run $runId)."
 
     # Poll history until the new run finishes or we time out.
     Write-Step "Waiting for $jobName web-job to complete (timeout: ${TimeoutMinutes}m)"
@@ -1162,10 +1160,9 @@ function Invoke-DbUpgrade {
         try {
             $history = Invoke-RestMethod -Method Get -Uri $historyUri -Headers $Headers -TimeoutSec 30
             $allRuns = if ($history.PSObject.Properties['runs']) { @($history.runs) } else { @() }
-            # Ignore runs that already existed before we triggered.
-            $newRuns = @($allRuns | Where-Object { $priorRunIds -notcontains $_.id })
-            if ($newRuns.Count -gt 0) {
-                $latestRun   = $newRuns | Sort-Object -Property start_time -Descending | Select-Object -First 1
+            $matchingRun = $allRuns | Where-Object { $_.id -eq $runId } | Select-Object -First 1
+            if ($matchingRun) {
+                $latestRun   = $matchingRun
                 $runStatus   = if ($latestRun.PSObject.Properties['status']) { $latestRun.status } else { 'Unknown' }
                 Write-Info "  [$jobName] status: $runStatus"
                 if ($runStatus -ne 'Running') { break }
@@ -1573,6 +1570,48 @@ function Test-SiteReachability {
     }
 }
 
+function Invoke-PreparedDeployment {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param($Auth, [object[]] $Components, [string] $NormalizedDir, [switch] $RunDbUpgrade)
+
+    $deployComponents = @($Components | Where-Object { $_.Kind -ne 'installer' })
+    if ($RunDbUpgrade) {
+        $installerComp = $Components | Where-Object { $_.Kind -eq 'installer' } | Select-Object -First 1
+        if (-not $installerComp -or -not $installerComp.NormalizedZip) {
+            throw 'Internal error: installer component not found; this is a bug in Get-Components.'
+        }
+        if ($PSCmdlet.ShouldProcess("https://$($Auth.ScmHost)", 'Run DbUpgrade triggered web-job before deploying content')) {
+            # Check the ARM target before changing SQL. Reacquire control after a potentially long upgrade.
+            if ($Components.Kind -contains 'website') { Resolve-AppServiceControl -Auth $Auth | Out-Null }
+            Write-Step 'Running database upgrade'
+            Invoke-DbUpgrade -ScmHost $Auth.ScmHost -Headers $Auth.Headers -InstallerZip $installerComp.NormalizedZip `
+                -WorkDir $NormalizedDir -TimeoutMinutes $DbUpgradeTimeoutMin -OrgUrls $OrgUrls
+        } elseif (-not $WhatIfPreference) {
+            throw 'Database upgrade declined. No website or continuous web-job content was deployed.'
+        }
+    }
+
+    # Website first so subsequent web-job uploads are never clobbered.
+    if ($deployComponents.Count -gt 0) { Write-Step 'Deploying content' }
+    foreach ($c in $deployComponents) {
+        $target = "https://$($Auth.ScmHost) => $($c.RemotePath)"
+        $action = if ($c.Kind -eq 'website') { 'Stop App Service if running, deploy Website, and restore original state' } else { "Deploy $($c.Name)" }
+        if (-not $PSCmdlet.ShouldProcess($target, $action)) {
+            Write-Info "  [WhatIf] would deploy $($c.Name) to $($c.RemotePath)"
+            continue
+        }
+        Write-Info "Deploying $($c.Name) -> $($c.RemotePath)"
+        if ($c.Kind -eq 'webjob' -and $RestartWebJobs) { Set-WebJobState -ScmHost $Auth.ScmHost -Headers $Auth.Headers -JobName $c.JobName -Action 'stop' }
+        if ($c.Kind -eq 'website') {
+            Invoke-WebsiteDeployment -Auth $Auth -ZipPath $c.NormalizedZip
+        } else {
+            Invoke-KuduZipDeploy -ScmHost $Auth.ScmHost -Headers $Auth.Headers -RemotePath $c.RemotePath -ZipPath $c.NormalizedZip
+        }
+        if ($c.Kind -eq 'webjob' -and $RestartWebJobs) { Set-WebJobState -ScmHost $Auth.ScmHost -Headers $Auth.Headers -JobName $c.JobName -Action 'start' }
+        Write-Ok "  Deployed $($c.Name)."
+    }
+}
+
 # ============================================================================ ---
 #  Main
 # ============================================================================ ---
@@ -1640,29 +1679,8 @@ try {
     Test-KuduReachable -ScmHost $auth.ScmHost -Headers $auth.Headers | Out-Null
     Write-Ok 'SCM endpoint reachable and authenticated.'
 
-    # 4) Deploy. Website first so subsequent web-job uploads are never clobbered.
-    #    Installer components are handled separately by the DB upgrade step.
-    $deployComponents = @($components | Where-Object { $_.Kind -ne 'installer' })
-    if ($deployComponents.Count -gt 0) {
-        Write-Step 'Deploying content'
-    }
-    foreach ($c in $deployComponents) {
-        $target = "https://$($auth.ScmHost) => $($c.RemotePath)"
-        $action = if ($c.Kind -eq 'website') { 'Stop App Service if running, deploy Website, and restore original state' } else { "Deploy $($c.Name)" }
-        if (-not $PSCmdlet.ShouldProcess($target, $action)) {
-            Write-Info "  [WhatIf] would deploy $($c.Name) to $($c.RemotePath)"
-            continue
-        }
-        Write-Info "Deploying $($c.Name) -> $($c.RemotePath)"
-        if ($c.Kind -eq 'webjob' -and $RestartWebJobs) { Set-WebJobState -ScmHost $auth.ScmHost -Headers $auth.Headers -JobName $c.JobName -Action 'stop' }
-        if ($c.Kind -eq 'website') {
-            Invoke-WebsiteDeployment -Auth $auth -ZipPath $c.NormalizedZip
-        } else {
-            Invoke-KuduZipDeploy -ScmHost $auth.ScmHost -Headers $auth.Headers -RemotePath $c.RemotePath -ZipPath $c.NormalizedZip
-        }
-        if ($c.Kind -eq 'webjob' -and $RestartWebJobs) { Set-WebJobState -ScmHost $auth.ScmHost -Headers $auth.Headers -JobName $c.JobName -Action 'start' }
-        Write-Ok "  Deployed $($c.Name)."
-    }
+    # 4) Complete any requested database upgrade before deploying matching content.
+    Invoke-PreparedDeployment -Auth $auth -Components $components -NormalizedDir $normalizedDir -RunDbUpgrade:$RunDbUpgrade
 
     # 5) Verify continuous web-jobs (best effort).
     if (-not $SkipWebJobs -and $PSCmdlet.ShouldProcess($auth.ScmHost, 'Verify continuous web-jobs')) {
@@ -1678,27 +1696,7 @@ try {
         }
     }
 
-    # 6) Optional DB upgrade (triggered web-job inside the App Service).
-    if ($RunDbUpgrade) {
-        Write-Step 'Running database upgrade'
-        $installerComp = @($components | Where-Object { $_.Kind -eq 'installer' }) | Select-Object -First 1
-        if (-not $installerComp -or -not $installerComp.NormalizedZip) {
-            throw 'Internal error: installer component not found; this is a bug in Get-Components.'
-        }
-        if (-not $PSCmdlet.ShouldProcess("https://$($auth.ScmHost)", 'Run DbUpgrade triggered web-job')) {
-            Write-Info '  [WhatIf] would deploy DbUpgrade web-job, trigger it, and poll for completion.'
-        } else {
-            Invoke-DbUpgrade `
-                -ScmHost        $auth.ScmHost `
-                -Headers        $auth.Headers `
-                -InstallerZip   $installerComp.NormalizedZip `
-                -WorkDir        $normalizedDir `
-                -TimeoutMinutes $DbUpgradeTimeoutMin `
-                -OrgUrls        $OrgUrls
-        }
-    }
-
-    # 7) Optional private-networking diagnostic.
+    # 6) Optional private-networking diagnostic.
     if ($VerifySiteReachable) {
         Test-SiteReachability -ScmHost $auth.ScmHost
     }

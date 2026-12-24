@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Web.AnalyticsWeb.Models.Health
@@ -34,11 +35,9 @@ namespace Web.AnalyticsWeb.Models.Health
         Task<RecentVolumeResult> GetRecentVolumeAsync(string table, string timestampColumn);
 
         /// <summary>
-        /// The migrations this build has that the database has not applied. Read-only - it does NOT
-        /// apply anything. Throws when the schema can't be read; the caller reports that as a
-        /// schema error.
+        /// Read-only schema assessment, including unfinished work and a database newer than this build.
         /// </summary>
-        Task<IReadOnlyList<string>> GetPendingMigrationsAsync();
+        Task<Common.Entities.Health.SqlSchemaState> GetSchemaAsync(string connectionString, CancellationToken cancellationToken);
 
         /// <summary>
         /// Teams call-records webhook subscription state (from the applied installer config plus a

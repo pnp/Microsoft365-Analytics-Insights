@@ -37,14 +37,20 @@ namespace App.ControlPanel.Engine
             "upgrade again. If they show anything else, fix that first, then run the upgrade again. Nothing is lost: " +
             "everything already created is kept, and the re-run carries on from where this one stopped.";
 
-        public const string WideInteractionIdsMigration = "202612221200001_WidenCopilotInteractionIds";
+        public const string WideInteractionIdsMigration = Common.Entities.Migrations.WidenCopilotInteractionIds.MigrationId;
 
         public const string WideInteractionIdsAdvice =
             "The database upgrade stopped while changing the Copilot interaction IDs to 64-bit. Fix the SQL Server error it " +
-            "reported, then run the upgrade again: it carries on from where it stopped, and no interaction is lost. On a large " +
-            "database the likely causes are a full transaction log and a database at its size limit, because this step " +
-            "rebuilds the interaction tables' indexes. Unless the error says that nothing has been changed, Copilot " +
-            "interaction imports cannot save anything until the upgrade finishes.";
+            "reported, then run the upgrade again: it carries on from where it stopped. For a full transaction log or a " +
+            "database at its size limit, make room for the index rebuilds first. Copilot interaction writes may be blocked " +
+            "until the upgrade finishes.";
+
+        private const string WideInteractionIdsPermissionAdvice =
+            "SQL Server denied a permission (229) during the 64-bit Copilot interaction ID upgrade. Check the effective SQL " +
+            "permissions of the deployment identity, not the App Service identity. Database CONTROL alone does not override " +
+            "the conversation_content schema DENY. Leave the DENY and any write guards in place. Have a DBA review the " +
+            "reported permission and resume with the corrected installer or matching manual script as dbo. Copilot " +
+            "interaction writes may be blocked until the upgrade finishes.";
 
         /// <summary>The line the installer logs when <paramref name="migration"/> fails, up to its elapsed time.</summary>
         internal static string FailedOutcome(string migration) => $"MigrationOutcome: migration={migration} stage=apply outcome=Failed";
@@ -75,9 +81,13 @@ namespace App.ControlPanel.Engine
         {
             if (failureText == null) return null;
             if (failureText.IndexOf(InteractionsLockTimeoutMarker, StringComparison.Ordinal) >= 0) return InteractionsLockTimeoutAdvice;
-            return failureText.IndexOf(FailedOutcome(WideInteractionIdsMigration), StringComparison.Ordinal) >= 0
-                ? WideInteractionIdsAdvice
-                : null;
+            var start = failureText.IndexOf(FailedOutcome(WideInteractionIdsMigration), StringComparison.Ordinal);
+            if (start < 0) return null;
+            // A child process can report several migrations. Only use the error on this outcome line.
+            var end = failureText.IndexOfAny(new[] { '\r', '\n' }, start);
+            return failureText.IndexOf(" sqlError=229.", start, (end < 0 ? failureText.Length : end) - start, StringComparison.Ordinal) >= 0
+                ? WideInteractionIdsPermissionAdvice
+                : WideInteractionIdsAdvice;
         }
     }
 }

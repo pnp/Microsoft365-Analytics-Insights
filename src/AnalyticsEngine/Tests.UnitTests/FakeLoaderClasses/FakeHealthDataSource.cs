@@ -1,8 +1,10 @@
 extern alias AnalyticsWeb;
 
 using AnalyticsWeb::Web.AnalyticsWeb.Models.Health;
+using Common.Entities.Health;
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace UnitTests.FakeLoaderClasses
@@ -28,7 +30,9 @@ namespace UnitTests.FakeLoaderClasses
 
         public CallWebhookStatusResult CallWebhookStatus { get; set; } = new CallWebhookStatusResult();
 
-        /// <summary>Set to throw from <see cref="GetPendingMigrationsAsync"/>, as a broken schema read does.</summary>
+        public SqlSchemaState Schema { get; set; }
+
+        /// <summary>Set to throw from <see cref="GetSchemaAsync"/>, as a broken schema read does.</summary>
         public Exception PendingMigrationsException { get; set; }
 
         /// <summary>Set to throw from <see cref="GetCallWebhookStatusAsync"/>, as a broken config read does.</summary>
@@ -64,10 +68,10 @@ namespace UnitTests.FakeLoaderClasses
             return Task.FromResult(RecentVolumeByTable.TryGetValue(table ?? string.Empty, out var v) ? v : new RecentVolumeResult());
         }
 
-        public Task<IReadOnlyList<string>> GetPendingMigrationsAsync()
+        public Task<SqlSchemaState> GetSchemaAsync(string connectionString, CancellationToken cancellationToken)
         {
             if (PendingMigrationsException != null) throw PendingMigrationsException;
-            return Task.FromResult(PendingMigrations);
+            return Task.FromResult(Schema ?? new SqlSchemaState(new List<string>(PendingMigrations) { "baseline" }, new[] { "baseline" }, false));
         }
 
         public Task<CallWebhookStatusResult> GetCallWebhookStatusAsync()

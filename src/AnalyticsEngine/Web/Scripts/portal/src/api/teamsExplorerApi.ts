@@ -1,5 +1,6 @@
 import { translateActive } from '../i18n/runtime';
 import type { TranslationKey } from '../i18n/catalog';
+import type { Language } from '../i18n/languages';
 import { apiFetch } from './http';
 import { filenameFromResponse, saveBlob } from './download';
 import { reportCsvQuery, type ReportCsvExportOptions } from './reportCsvExport';
@@ -13,6 +14,7 @@ import type {
   TeamsMeetings,
   TeamsOverview,
   TeamsPeople,
+  TeamsTab,
 } from '../types/teamsExplorer';
 
 const baseUrl = (): string => `${window.location.origin}/api/TeamsExplorer`;
@@ -71,6 +73,20 @@ export function fetchTeamsConversations(days: number, signal?: AbortSignal): Pro
 
 export function fetchTeamsPeople(days: number, signal?: AbortSignal): Promise<TeamsPeople> {
   return getJson<TeamsPeople>(`people?days=${days}`, 'errors.teamsExplorer.peopleFailed', signal);
+}
+
+export async function downloadTeamsWorkbook(
+  tab: TeamsTab, days: number, groupBy: TeamsGrouping, language: Language, signal: AbortSignal,
+): Promise<void> {
+  const qs = new URLSearchParams({ days: String(days), language });
+  if (tab === 'adoption') qs.set('groupBy', groupBy);
+  const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const response = await apiFetch(`${baseUrl()}/workbook/${tab}?${qs}`, { headers: { Accept: mime }, signal });
+  if (!response.ok || response.headers.get('Content-Type')?.split(';')[0] !== mime) {
+    throw new Error(translateActive('teamsExplorer.excel.failed'));
+  }
+  const blob = await response.blob();
+  if (!signal.aborted) saveBlob(blob, filenameFromResponse(response) ?? translateActive('teamsExplorer.excel.fileName'));
 }
 
 /**
