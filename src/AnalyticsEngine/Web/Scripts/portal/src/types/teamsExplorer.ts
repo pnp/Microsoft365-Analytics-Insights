@@ -44,6 +44,8 @@ export type TeamsWindow = {
   workingDays: number;
 };
 
+export type TeamsTab = 'overview' | 'adoption' | 'meetings' | 'collaboration' | 'conversations' | 'people';
+
 /** Common shape for every tab's payload. */
 export type TeamsSection = {
   window: TeamsWindow;
