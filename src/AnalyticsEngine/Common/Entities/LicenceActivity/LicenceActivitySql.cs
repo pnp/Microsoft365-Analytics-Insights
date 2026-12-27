@@ -747,11 +747,10 @@ VALUES
             var workload = WorkloadId(coverage.Workload);
             if (workload == Teams)
             {
+                // team_chat_count already includes post_messages and reply_messages (#851).
                 AppendM365Users(sql, coverage, Teams, "dbo.teams_user_activity_log",
                     "CAST(ISNULL(activity.private_chat_count, 0) AS float)"
                     + " + CAST(ISNULL(activity.team_chat_count, 0) AS float)"
-                    + " + CAST(ISNULL(activity.post_messages, 0) AS float)"
-                    + " + CAST(ISNULL(activity.reply_messages, 0) AS float)"
                     + " + CAST(ISNULL(activity.meetings_attended_count, 0) AS float)"
                     + " + CAST(ISNULL(activity.meetings_organized_count, 0) AS float)",
                     scopeTable, readModel);

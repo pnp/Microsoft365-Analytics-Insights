@@ -143,7 +143,7 @@ const teamsExplorer: Record<keyof typeof en, string> = {
   'teamsExplorer.overview.kpi.openCollaboration.what': 'Mensajes de canal como proporción de todos los mensajes de chat.',
   'teamsExplorer.overview.kpi.openCollaboration.how': 'Las publicaciones de canal siguen visibles y se pueden buscar para cualquier persona que se incorpore al trabajo más tarde; el chat privado no. Una proporción muy baja significa que el conocimiento se está acumulando donde nadie más puede encontrarlo.',
   'teamsExplorer.overview.kpi.openCollaboration.formula': 'mensajes de canal / (mensajes de canal + mensajes de chat privado) x 100',
-  'teamsExplorer.overview.kpi.openCollaboration.source': 'Informes de uso de Microsoft 365 (chat de equipo, publicaciones y respuestas de canal frente a chat privado).',
+  'teamsExplorer.overview.kpi.openCollaboration.source': 'Informes de uso de Microsoft 365 (mensajes de chat de equipo, que ya incluyen las publicaciones y respuestas de canal, frente a mensajes de chat privado).',
   'teamsExplorer.overview.kpi.meetingsPerActiveUser.label': 'Reuniones por usuario activo',
   'teamsExplorer.overview.kpi.meetingsPerActiveUser.hint': '{meetings} asistidas en total',
   'teamsExplorer.overview.kpi.meetingsPerActiveUser.what': 'Reuniones asistidas por usuario activo durante el periodo.',

@@ -384,7 +384,8 @@ DELETE dbo.{table} WHERE user_id = 5
                     var active = users.Users.Single(u => u.UserId == 1).Workloads.Single(w => w.Workload == workload);
                     Assert.AreEqual(dates.Length, active.ActiveSamples);
                     Assert.AreEqual(dates.Length, active.ObservedSamples);
-                    Assert.AreEqual((workload == "teams" || workload == "outlook" ? 5d : 4d)
+                    // Teams is 2 chats, 1 channel message and 1 meeting; the 1 reply is that channel message.
+                    Assert.AreEqual((workload == "outlook" ? 5d : 4d)
                         + 16d / days, active.AverageActions.Value, 0.000001,
                         "Average actions stays a per-report-day figure, so duplicate rows for one day "
                         + "collapse to that day's maximum and the extra 16 is spread over the days measured.");
@@ -474,7 +475,7 @@ DELETE dbo.{table} WHERE user_id = 5 AND [date] = '2000-06-25T12:00:00';");
                 }
                 var active = users.Users.Single(u => u.UserId == 1)
                     .Workloads.Single(w => w.Workload == workload);
-                Assert.AreEqual(workload == "teams" || workload == "outlook" ? 5d : 4d,
+                Assert.AreEqual(workload == "outlook" ? 5d : 4d,
                     active.AverageActions.Value,
                     "Duplicate rolling counters are snapshot evidence, not additional actions.");
                 CollectionAssert.AreEquivalent(new[] { 1 },

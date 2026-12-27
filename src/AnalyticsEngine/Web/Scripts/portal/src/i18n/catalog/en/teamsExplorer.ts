@@ -141,7 +141,7 @@ export const teamsExplorer = {
   'teamsExplorer.overview.kpi.openCollaboration.what': 'Channel messages as a share of all chat messages.',
   'teamsExplorer.overview.kpi.openCollaboration.how': 'Channel posts stay visible and searchable for everyone who joins the work later; private chat does not. A very low share means knowledge is accumulating where nobody else can find it.',
   'teamsExplorer.overview.kpi.openCollaboration.formula': 'channel messages / (channel messages + private chat messages) x 100',
-  'teamsExplorer.overview.kpi.openCollaboration.source': 'Microsoft 365 usage reports (team chat, channel posts and replies vs private chat).',
+  'teamsExplorer.overview.kpi.openCollaboration.source': 'Microsoft 365 usage reports (team chat messages, which already include channel posts and replies, vs private chat messages).',
   'teamsExplorer.overview.kpi.meetingsPerActiveUser.label': 'Meetings per active user',
   'teamsExplorer.overview.kpi.meetingsPerActiveUser.hint': '{meetings} attended in total',
   'teamsExplorer.overview.kpi.meetingsPerActiveUser.what': 'Meetings attended per active user over the period.',

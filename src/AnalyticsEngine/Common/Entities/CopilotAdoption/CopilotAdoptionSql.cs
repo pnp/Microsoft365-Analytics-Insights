@@ -924,9 +924,10 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
         /// </list>
         ///
         /// <para>Shipped: each workload aggregates its totals and active days once (<c>*Totals</c>), and
-        /// every figure is derived from them (<c>*Usage</c>). Only two SUMs are new - meetings organised,
-        /// and the channel posts and replies that channel messages already contain - and the mail and file
-        /// aggregates gain none. The split shape was faster here but REJECTED: it scans each table twice,
+        /// every figure is derived from them (<c>*Usage</c>). Only one SUM is new - meetings organised - and
+        /// the mail and file aggregates gain none. (The shipped shape was measured with a second new SUM,
+        /// channel posts and replies, which went away when messages stopped counting those twice: #851.)
+        /// The split shape was faster here but REJECTED: it scans each table twice,
         /// which is cheap against the columnstore index but not on a server where that index could not be
         /// built - there the migration leaves a covering B-tree, or on Express no index at all, and a second
         /// pass is a second range or clustered scan of the largest tables in the schema. Every shape
@@ -1012,17 +1013,19 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
                 // from those sums wherever it can be. That matters because COUNT(DISTINCT) makes every
                 // SUM here ride a two-stage aggregate over one row per user per day, and measured at
                 // synthetic 200,000-user scale each extra SUM costs real CPU there - so the estimate adds
-                // two (meetings organised, and the channel posts and replies that channel messages
-                // already contain), not five, and no extra scan of any table. See CoworkReadinessSql's
-                // summary for the measurements.
+                // one (meetings organised), not five, and no extra scan of any table. See
+                // CoworkReadinessSql's summary for the measurements.
+                //
+                // Channel messages (team_chat_count) already include the posts and replies Microsoft also
+                // reports on their own, so messages are chat plus channel. Adding post_messages and
+                // reply_messages would count each of them twice (#851).
                 ctes.Add(
                     "TeamsTotals AS (\r\n" +
                     "    SELECT t.user_id AS user_id,\r\n" +
                     "           COUNT(DISTINCT CAST(t.[date] AS date)) AS ActiveDays,\r\n" +
-                    "           SUM(CAST(t.private_chat_count + t.team_chat_count + t.post_messages + t.reply_messages AS float)) AS MessagesTotal,\r\n" +
+                    "           SUM(CAST(t.private_chat_count + t.team_chat_count AS float)) AS MessagesTotal,\r\n" +
                     "           SUM(CAST(t.meetings_attended_count + t.meetings_organized_count AS float)) AS MeetingsTotal,\r\n" +
                     "           SUM(CAST(t.meetings_organized_count AS float)) AS MeetingsOrganisedTotal,\r\n" +
-                    "           SUM(CAST(t.post_messages + t.reply_messages AS float)) AS PostsAndRepliesTotal,\r\n" +
                     "           MAX(t.last_activity_date) AS LastActivity\r\n" +
                     "    FROM dbo.teams_user_activity_log AS t\r\n" +
                     "    WHERE t.[date] >= @m365From AND t.[date] < @m365ToExclusive\r\n" +
@@ -1031,16 +1034,14 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
                     ")");
 
                 ctes.Add(
-                    // Channel messages (team_chat_count) already include the posts and replies Microsoft
-                    // also reports on their own, so chat plus channel is the total less those. The sums
-                    // are of whole numbers, so the subtractions are exact.
+                    // The sums are of whole numbers, so the subtraction is exact.
                     "TeamsUsage AS (\r\n" +
                     "    SELECT tt.user_id AS user_id,\r\n" +
                     "           " + RoundedPerDay("tt.MessagesTotal", "tt.ActiveDays") + " AS Messages,\r\n" +
                     "           " + RoundedPerDay("tt.MeetingsTotal", "tt.ActiveDays") + " AS Meetings,\r\n" +
                     "           tt.MeetingsOrganisedTotal / NULLIF(tt.ActiveDays, 0) AS MeetingsOrganised,\r\n" +
                     "           (tt.MeetingsTotal - tt.MeetingsOrganisedTotal) / NULLIF(tt.ActiveDays, 0) AS MeetingsAttended,\r\n" +
-                    "           (tt.MessagesTotal - tt.PostsAndRepliesTotal) / NULLIF(tt.ActiveDays, 0) AS ChatAndChannelMessages,\r\n" +
+                    "           tt.MessagesTotal / NULLIF(tt.ActiveDays, 0) AS ChatAndChannelMessages,\r\n" +
                     "           tt.LastActivity AS LastActivity\r\n" +
                     "    FROM TeamsTotals AS tt\r\n" +
                     ")");
@@ -1329,16 +1330,15 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
                 // window's sums and the user's active days, each computed once - and *Usage divides them.
                 // The opportunity figures are the rounded averages (RoundedPerDay rounds precisely as
                 // PerActiveDay did, so no score moves); the Cowork estimate for people without a seat
-                // takes the same division unrounded. That costs two extra SUMs - meetings organised, and
-                // the posts and replies channel messages already contain - and no extra scan.
+                // takes the same division unrounded. That costs one extra SUM - meetings organised - and no
+                // extra scan. Messages are chat plus channel, for the reason given there.
                 ctes.Add(
                     "TeamsTotals AS (\r\n" +
                     "    SELECT t.user_id AS user_id,\r\n" +
                     "           COUNT(DISTINCT CAST(t.[date] AS date)) AS ActiveDays,\r\n" +
-                    "           SUM(CAST(t.private_chat_count + t.team_chat_count + t.post_messages + t.reply_messages AS float)) AS MessagesTotal,\r\n" +
+                    "           SUM(CAST(t.private_chat_count + t.team_chat_count AS float)) AS MessagesTotal,\r\n" +
                     "           SUM(CAST(t.meetings_attended_count + t.meetings_organized_count AS float)) AS MeetingsTotal,\r\n" +
                     "           SUM(CAST(t.meetings_organized_count AS float)) AS MeetingsOrganisedTotal,\r\n" +
-                    "           SUM(CAST(t.post_messages + t.reply_messages AS float)) AS PostsAndRepliesTotal,\r\n" +
                     "           MAX(t.last_activity_date) AS LastActivity\r\n" +
                     "    FROM dbo.teams_user_activity_log AS t\r\n" +
                     "    WHERE t.[date] >= @m365From AND t.[date] < @m365ToExclusive\r\n" +
@@ -1346,15 +1346,13 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
                     ")");
 
                 ctes.Add(
-                    // Channel messages (team_chat_count) already include the posts and replies Microsoft
-                    // also reports on their own, so chat plus channel is the total less those.
                     "TeamsUsage AS (\r\n" +
                     "    SELECT tt.user_id AS user_id,\r\n" +
                     "           " + RoundedPerDay("tt.MessagesTotal", "tt.ActiveDays") + " AS Messages,\r\n" +
                     "           " + RoundedPerDay("tt.MeetingsTotal", "tt.ActiveDays") + " AS Meetings,\r\n" +
                     "           tt.MeetingsOrganisedTotal / NULLIF(tt.ActiveDays, 0) AS MeetingsOrganised,\r\n" +
                     "           (tt.MeetingsTotal - tt.MeetingsOrganisedTotal) / NULLIF(tt.ActiveDays, 0) AS MeetingsAttended,\r\n" +
-                    "           (tt.MessagesTotal - tt.PostsAndRepliesTotal) / NULLIF(tt.ActiveDays, 0) AS ChatAndChannelMessages,\r\n" +
+                    "           tt.MessagesTotal / NULLIF(tt.ActiveDays, 0) AS ChatAndChannelMessages,\r\n" +
                     "           tt.LastActivity AS LastActivity\r\n" +
                     "    FROM TeamsTotals AS tt\r\n" +
                     ")");
