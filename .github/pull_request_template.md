@@ -68,6 +68,7 @@ for the stable-release pipeline on main, not ordinary or release PRs.
 
 - [ ] The migration id sorts after the current latest, and `.cs` / `.Designer.cs` / `.resx` are all registered in `Entities.csproj`
 - [ ] A `<migrationid>.manual.sql` is included, with the `Up` SQL verbatim and a guarded `__MigrationHistory` stamp, and it has been run to confirm it applies, stamps, and is a no-op on re-run
+- [ ] `UpgradeFromPreviousStableTests` passes on LocalDB: every migration since the previous stable applies, by the installer and by the manual scripts, as a `db_owner` member that is not `dbo`. **Release PRs also need its Azure SQL runs**, with SQL and with Entra authentication
 - [ ] Any test that hard-codes the latest migration id is updated (`UrlFullUrlMigrationPipelineTests.LatestId`)
 - [ ] `Create DB.sql` updated if the table is defined there
 - [ ] **If the change is performance-motivated:** before/after benchmark at synthetic scale in the description - logical reads **and** elapsed time, plan operator, and more than one selectivity/window. A migration that cannot point at its measurement is not approved for stable.
