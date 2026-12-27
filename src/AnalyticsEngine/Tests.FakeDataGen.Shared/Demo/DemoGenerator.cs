@@ -435,10 +435,11 @@ namespace Tests.FakeDataGen.Demo
             var date = _options.Start.AddDays(d);
             int[] totals = { day.Messages + day.Meetings, day.Sent + day.Read, day.SharePointFiles, day.OneDriveFiles, day.EngageRead };
             for (int i = 0; i < last.Length; i++) if (totals[i] > 0) last[i] = date;
-            int privateChats = day.Messages / 2, posts = day.Messages / 8, replies = day.Messages / 4;
+            // As in Microsoft's report, channel messages are the posts plus the replies.
+            int privateChats = day.Messages / 2, channel = day.Messages - privateChats, posts = channel / 3, replies = channel - posts;
             int organised = day.Meetings / 3, attended = day.Meetings - organised;
             if (_options.Includes(DemoArea.Teams)) _sink.Write(DemoTables.Teams, user.Id, date, last[0],
-                privateChats, day.Messages - privateChats - posts - replies, posts, replies, day.Messages / 30,
+                privateChats, channel, posts, replies, day.Messages / 30,
                 day.Messages / 40, day.Meetings, attended / 3, organised / 3, attended, organised,
                 attended / 3, organised / 3, attended - 2 * (attended / 3), organised - 2 * (organised / 3),
                 day.Meetings * 1500 + day.Messages / 40 * 480, day.Meetings * 900, day.Meetings * 300);

@@ -490,6 +490,13 @@ namespace Tests.UnitTests
                         if (total > 0) last = date;
                         Assert.AreEqual(last, (DateTime?)row[2]);
                         if (!DemoCalendar.IsWeekday(date)) Assert.IsTrue(row.Skip(3).All(v => Convert.ToInt64(v) == 0));
+                        if (table == DemoTables.Teams)
+                        {
+                            long chat = Convert.ToInt64(row[3]), channel = Convert.ToInt64(row[4]);
+                            Assert.AreEqual(day.Messages, chat + channel);
+                            Assert.AreEqual(channel, Convert.ToInt64(row[5]) + Convert.ToInt64(row[6]),
+                                "Graph's team chat count is the user's channel posts plus their replies.");
+                        }
                     }
                 }
             }

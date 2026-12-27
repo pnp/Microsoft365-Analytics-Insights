@@ -1567,7 +1567,8 @@ namespace Tests.UnitTests
                 var heavy = rows.Single(r => r.UserPrincipalName == "heavy@contoso.com");
                 Assert.AreEqual(2, heavy.UnlicensedCopilotInteractions);
                 Assert.AreEqual(2, heavy.UnlicensedCopilotActiveDays);
-                Assert.AreEqual(80, heavy.TeamsMessages, "40 + 20 chat plus 10 + 10 channel messages.");
+                Assert.AreEqual(60, heavy.TeamsMessages,
+                    "40 private chats + 20 channel messages, which already include the 10 posts and 10 replies.");
                 Assert.AreEqual(30, heavy.TeamsMeetings, "20 attended plus 10 organised.");
                 Assert.AreEqual(60, heavy.EmailsSent);
                 Assert.AreEqual(90, heavy.EmailsRead);
@@ -1703,7 +1704,7 @@ namespace Tests.UnitTests
                     new SqlParameter("@maxRows", 1000)).Single();
 
                 // The licence score's figures, rounded exactly as before.
-                Assert.AreEqual(6, row.TeamsMessages, "(3+4+1+1) + (0+2+0+1) = 12 messages over 2 active days.");
+                Assert.AreEqual(5, row.TeamsMessages, "(3+4) + (0+2) = 9 messages over 2 active days, 4.5 rounded.");
                 Assert.AreEqual(2, row.TeamsMeetings, "(2+1 + 1+0) = 4 meetings over 2 days.");
                 Assert.AreEqual(2, row.EmailsSent, "3 sent over 2 days, 1.5 rounded.");
                 Assert.AreEqual(5, row.FilesViewedOrEdited, "5 files on the 1 day with file activity.");
@@ -1711,7 +1712,7 @@ namespace Tests.UnitTests
                 // The Cowork estimate's figures, unrounded.
                 Assert.AreEqual(0.5, row.MeetingsOrganisedPerActiveDay, 1e-9, "1 organised over 2 days.");
                 Assert.AreEqual(1.5, row.MeetingsAttendedPerActiveDay, 1e-9, "3 attended over 2 days.");
-                Assert.AreEqual(4.5, row.ChatAndChannelMessagesPerActiveDay, 1e-9, "Chat plus channel, less the posts and replies channel messages contain: (3+4 + 0+2) over 2 days.");
+                Assert.AreEqual(4.5, row.ChatAndChannelMessagesPerActiveDay, 1e-9, "The same 9 messages over 2 days, unrounded.");
                 Assert.AreEqual(1.5, row.EmailsSentPerActiveDay, 1e-9);
                 Assert.AreEqual(5d, row.FilesPerActiveDay, 1e-9);
 
@@ -1838,7 +1839,8 @@ namespace Tests.UnitTests
                     "A guest cannot be put in a Cowork spending policy, so proposing one would discredit the list.");
 
                 var prime = rows.Single(r => r.UserPrincipalName == "prime@contoso.com");
-                Assert.AreEqual(80, prime.TeamsMessages, "40 + 20 chat plus 10 + 10 channel messages.");
+                Assert.AreEqual(60, prime.TeamsMessages,
+                    "40 private chats + 20 channel messages, which already include the 10 posts and 10 replies.");
                 Assert.AreEqual(30, prime.TeamsMeetings, "20 attended plus 10 organised.");
                 Assert.AreEqual(60, prime.EmailsSent);
                 Assert.AreEqual(90, prime.EmailsRead);

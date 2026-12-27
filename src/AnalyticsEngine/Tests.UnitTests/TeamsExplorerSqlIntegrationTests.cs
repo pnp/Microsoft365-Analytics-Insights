@@ -475,9 +475,10 @@ namespace Tests.UnitTests
         {
             var overview = await NewStore().GetOverviewAsync(NewQuery(), new TeamsExplorerSources());
 
-            // The heavy user posted (10 team chat + 5 posts + 3 replies) = 18 channel messages on
-            // each of two days. Reading one snapshot instead would report 18.
-            Assert.AreEqual(36, overview.Kpis.ChannelMessages);
+            // The heavy user sent 10 channel messages on each of two days. Reading one snapshot instead
+            // would report 10. Their 5 posts and 3 replies a day are already among the 10, so adding
+            // them again would report 36.
+            Assert.AreEqual(20, overview.Kpis.ChannelMessages);
 
             // 2 private chats x 2 days for the heavy user, plus 1 for the light user.
             Assert.AreEqual(5, overview.Kpis.PrivateMessages);
@@ -504,8 +505,8 @@ namespace Tests.UnitTests
         {
             var overview = await NewStore().GetOverviewAsync(NewQuery(), new TeamsExplorerSources());
 
-            // 36 channel messages against 5 private ones.
-            Assert.AreEqual(36.0 / 41.0 * 100.0, overview.Kpis.OpenCollaborationPct.Value, 0.001);
+            // 20 channel messages against 5 private ones.
+            Assert.AreEqual(20.0 / 25.0 * 100.0, overview.Kpis.OpenCollaborationPct.Value, 0.001);
         }
 
         [TestMethod]
@@ -798,7 +799,7 @@ namespace Tests.UnitTests
             Assert.AreEqual("ada@contoso.com", top.UserPrincipalName);
             Assert.AreEqual("Engineering", top.Department);
             Assert.AreEqual(2, top.ActiveDays);
-            Assert.AreEqual(36, top.ChannelMessages);
+            Assert.AreEqual(20, top.ChannelMessages);
             Assert.AreEqual(1, top.CallsHosted);
             Assert.IsFalse(string.IsNullOrWhiteSpace(top.Segment));
 

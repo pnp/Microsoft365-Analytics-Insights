@@ -25,7 +25,8 @@ namespace Tests.FakeDataGen.Demo
         //                            Copilot Studio custom-engine agent ids (DemoCopilotPersonas).
         //          contoso-demo-v7 - optional governed full conversation bodies, summaries and read coverage.
         //          contoso-demo-v8 - Sunday-dated D7 Copilot readings for Licence activity.
-        public const string FormatVersion = "contoso-demo-v8";
+        //          contoso-demo-v9 - Teams channel messages include the posts and replies, as Microsoft reports them.
+        public const string FormatVersion = "contoso-demo-v9";
 
         // Accepted ranges, shared with the interactive menu (DemoInteractive) so the two entry points
         // cannot drift apart and offer a value the other refuses.

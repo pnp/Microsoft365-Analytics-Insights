@@ -73,8 +73,12 @@ namespace Common.Entities.TeamsExplorer
             "(t.private_chat_count + t.team_chat_count + t.post_messages + t.reply_messages"
             + " + t.meetings_attended_count + t.meetings_organized_count + t.calls_count + t.urgent_messages)";
 
-        /// <summary>Messages posted where the whole team can see them.</summary>
-        public const string ChannelMessageSum = "(t.team_chat_count + t.post_messages + t.reply_messages)";
+        /// <summary>
+        /// Messages posted where the whole team can see them. Microsoft's team chat count already includes
+        /// the posts and replies it also reports on their own, so adding <c>post_messages</c> and
+        /// <c>reply_messages</c> would count each of them twice (#851).
+        /// </summary>
+        public const string ChannelMessageSum = "t.team_chat_count";
 
         /// <summary>
         /// Directory users the reach percentage is measured against. Users with an unknown

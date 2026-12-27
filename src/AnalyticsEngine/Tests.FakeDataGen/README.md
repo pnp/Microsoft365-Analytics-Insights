@@ -290,6 +290,9 @@ Copilot-licensed users only. *Every* user unknown is the symptom to look for.
   their full history even in a short demo. No snapshots are dated before the
   reported window. Use a new database name to see the weekly readings:
   existing completed demos are not backfilled.
+- Since `contoso-demo-v9`, a user's Teams channel messages are their channel
+  posts plus their replies, which is how Microsoft's usage report counts them.
+  Use a new database name here too: older demos keep the previous figures.
 
 #### Agent costs
 

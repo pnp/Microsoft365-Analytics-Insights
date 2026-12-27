@@ -828,7 +828,10 @@ SELECT CASE WHEN EXISTS (
                 long calls = random.Next(3);
 
                 summary.TeamsPrivateChats += random.Next(1, 6);
-                summary.TeamsTeamChats += random.Next(7);
+                // As in Microsoft's report, channel messages are the posts plus the replies.
+                long posts = random.Next(4);
+                long replies = random.Next(7);
+                summary.TeamsTeamChats += posts + replies;
                 summary.TeamsCalls += calls;
                 summary.TeamsMeetings += meetingsAttended;
                 summary.TeamsMeetingsAttended += meetingsAttended;
@@ -839,8 +842,8 @@ SELECT CASE WHEN EXISTS (
                 summary.TeamsScheduledOneTimeMeetingsOrganized += oneTimeOrganized;
                 summary.TeamsScheduledRecurringMeetingsAttended += recurringAttended;
                 summary.TeamsScheduledRecurringMeetingsOrganized += recurringOrganized;
-                summary.TeamsPostMessages += random.Next(4);
-                summary.TeamsReplyMessages += random.Next(7);
+                summary.TeamsPostMessages += posts;
+                summary.TeamsReplyMessages += replies;
                 summary.TeamsUrgentMessages += random.Next(100) < 8 ? 1 : 0;
 
                 if (calls + meetingsAttended + meetingsOrganized > 0)
