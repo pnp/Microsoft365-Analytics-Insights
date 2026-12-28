@@ -116,11 +116,12 @@
     the upgrade fails. On success the web-job is removed; on failure it is left in place for
     inspection.
 
-    Requires the App Service 'SPOInsightsEntities' connection string to be already
+    Requires the App Service 'Resources_AnalyticsDatabase' (legacy: 'SPOInsightsEntities') connection string to be already
     configured (Portal -> Configuration -> Connection strings). The connection string
-    identity must already be authorised to apply the migrations. Do not elevate the
-    runtime identity for an upgrade. If it lacks the required permissions, have a DBA
-    upgrade the database separately, then deploy content without -RunDbUpgrade.
+    identity must already be authorised to apply the migrations. This job does not pass
+    a separate Entra credential. For token-only Azure SQL, use the installer or have a
+    DBA upgrade the database separately, then deploy content without -RunDbUpgrade.
+    Do not elevate the runtime identity for an upgrade.
 
     This switch can be combined with -SkipWebsite/-SkipWebJobs to run only the DB upgrade
     without deploying web-job or website content (e.g. when binaries were already deployed
@@ -941,6 +942,22 @@ function Get-ContinuousWebJobs {
 }
 
 # ---------------------------------------------------------- DB upgrade web-job ---
+# Embedded in the triggered job below. Match AppConnectionStrings: choose the name
+# before the provider prefix so migrations and the running portal target the same DB.
+function Get-AnalyticsDatabaseConnection {
+    param([scriptblock] $Read = { param($name) [Environment]::GetEnvironmentVariable($name) })
+    $names = @('Resources_AnalyticsDatabase', 'SPOInsightsEntities')
+    $mirrors = & $Read 'APPSETTING_RuntimeConfig_LegacyMirrors'
+    if ($null -eq $mirrors) { $mirrors = & $Read 'RuntimeConfig_LegacyMirrors' }
+    if ("$mirrors".Trim() -eq 'true') { [array]::Reverse($names) }
+    foreach ($name in $names) {
+        foreach ($prefix in 'SQLAZURECONNSTR_', 'SQLCONNSTR_', 'CUSTOMCONNSTR_') {
+            $value = & $Read "$prefix$name"
+            if (-not [string]::IsNullOrWhiteSpace($value)) { return $value }
+        }
+    }
+}
+
 # The PowerShell entry-point embedded into every DbUpgrade triggered web-job package.
 # It is written to a temp file by New-DbUpgradeZip and included in the deployed zip.
 $script:DbUpgradeRunScript = @'
@@ -961,17 +978,12 @@ function Write-Ts { param([string]$m) Write-Host ("[{0}] {1}" -f (Get-Date -Form
 
 Write-Ts 'DbUpgrade web-job starting.'
 
-# App Service exposes named connection strings as environment variables with a type
-# prefix. Try each variant that operators might have used for SPOInsightsEntities.
-$connStr = $null
-foreach ($prefix in @('SQLAZURECONNSTR_', 'SQLCONNSTR_', 'CUSTOMCONNSTR_')) {
-    $v = [System.Environment]::GetEnvironmentVariable("${prefix}SPOInsightsEntities")
-    if ($v) { $connStr = $v; Write-Ts "Found connection string via prefix '$prefix'."; break }
-}
+function Get-AnalyticsDatabaseConnection { __DATABASE_LOOKUP__ }
+$connStr = Get-AnalyticsDatabaseConnection
 if (-not $connStr) {
-    $host.UI.WriteErrorLine("Could not find connection string 'SPOInsightsEntities'. " +
+    $host.UI.WriteErrorLine("Could not find connection string 'Resources_AnalyticsDatabase' (legacy 'SPOInsightsEntities'). " +
         "Ensure it is set in App Service -> Configuration -> Connection strings " +
-        "(type SQL Azure, SQL Server, or Custom; name exactly 'SPOInsightsEntities').")
+        "(type SQL Azure, SQL Server, or Custom).")
     exit 1
 }
 
@@ -1070,7 +1082,7 @@ function New-DbUpgradeZip {
     if ($OrgUrls -and @($OrgUrls).Count -gt 0) {
         $orgUrlsLiteral = (@($OrgUrls) | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', '
     }
-    $runScriptText = $script:DbUpgradeRunScript.Replace('__ORGURLS__', $orgUrlsLiteral)
+    $runScriptText = $script:DbUpgradeRunScript.Replace('__DATABASE_LOOKUP__', ${function:Get-AnalyticsDatabaseConnection}.ToString()).Replace('__ORGURLS__', $orgUrlsLiteral)
 
     $src = [System.IO.Compression.ZipFile]::OpenRead($InstallerZip)
     try {

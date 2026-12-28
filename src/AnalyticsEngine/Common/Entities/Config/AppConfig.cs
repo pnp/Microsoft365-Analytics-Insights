@@ -14,18 +14,18 @@ namespace Common.Entities.Config
         {
             this.ConnectionStrings = new AppConnectionStrings();
 
-            this.AppInsightsConnectionString = ConfigurationManager.AppSettings.Get(nameof(AppInsightsConnectionString));
-
-            this.AppInsightsContainerName = ConfigurationManager.AppSettings["AppInsightsContainerName"];
+            var runtime = RuntimeSettings.Current;
+            this.AppInsightsConnectionString = runtime.Read(RuntimeSettings.AppInsights);
+            this.AppInsightsContainerName = runtime.AppInsightsContainerName;
 
             this.BuildLabel = BuildConstants.BuildLabel;
 
-            this.ClientID = ConfigurationManager.AppSettings.Get("ClientID");
-            this.ClientSecret = ConfigurationManager.AppSettings.Get("ClientSecret");
-            this.TenantDomain = ConfigurationManager.AppSettings.Get("TenantDomain");
-            this.TenantGUID = Guid.Parse(ConfigurationManager.AppSettings.Get("TenantGUID"));
-            this.AADInstance = ConfigurationManager.AppSettings.Get("AADInstance");
-            this.KeyVaultUrl = ConfigurationManager.AppSettings.Get("KeyVaultUrl");
+            this.ClientID = runtime.Read(RuntimeSettings.ClientId);
+            this.ClientSecret = runtime.Read(RuntimeSettings.ClientSecret);
+            this.TenantDomain = runtime.TenantDomain;
+            this.TenantGUID = Guid.Parse(runtime.Read(RuntimeSettings.TenantId));
+            this.AADInstance = runtime.AadInstance;
+            this.KeyVaultUrl = runtime.Read(RuntimeSettings.KeyVaultUrl);
             this.EnableDefaultHealthChecks = bool.TryParse(ConfigurationManager.AppSettings.Get("EnableDefaultHealthChecks"), out var healthChecks) && healthChecks;
 
             RegisterAzureSqlFallbackCredential();
@@ -33,7 +33,7 @@ namespace Common.Entities.Config
             // New: UserGroupsFilter (optional)
             this.UserGroupsFilter = ConfigurationManager.AppSettings.Get("UserGroupsFilter");
 
-            var useClientCertificate = ConfigurationManager.AppSettings.Get("UseClientCertificate");
+            var useClientCertificate = runtime.UseClientCertificate;
             if (!string.IsNullOrEmpty(useClientCertificate))
             {
                 bool.TryParse(useClientCertificate, out var useClientCertificateBool);
@@ -43,7 +43,7 @@ namespace Common.Entities.Config
             {
                 this.AADInstance = "https://login.microsoftonline.com/";
             }
-            this.WebAppURL = ConfigurationManager.AppSettings.Get("WebAppURL");
+            this.WebAppURL = runtime.Read(RuntimeSettings.WebAppUrl);
 
             // Preserve default if the config value is missing or invalid (TryParse would otherwise overwrite with TimeSpan.Zero)
             this.ChunkSize = TimeSpan.TryParse(ConfigurationManager.AppSettings.Get("ChunkSize"), out var ts)
@@ -100,8 +100,8 @@ namespace Common.Entities.Config
                 : 5;
 
 
-            this.CognitiveEndpoint = ConfigurationManager.AppSettings.Get("CognitiveEndpoint");
-            this.CognitiveKey = ConfigurationManager.AppSettings.Get("CognitiveKey");
+            this.CognitiveEndpoint = runtime.Read(RuntimeSettings.CognitiveEndpoint);
+            this.CognitiveKey = runtime.Read(RuntimeSettings.CognitiveKey);
             this.SentEmailSentimentLanguage = ReadRuntimeSetting(nameof(SentEmailSentimentLanguage))?.Trim();
             FoundryPromptCategorisationEndpoint = ReadRuntimeSetting(nameof(FoundryPromptCategorisationEndpoint));
             FoundryPromptCategorisationDeployment = ReadRuntimeSetting(nameof(FoundryPromptCategorisationDeployment));

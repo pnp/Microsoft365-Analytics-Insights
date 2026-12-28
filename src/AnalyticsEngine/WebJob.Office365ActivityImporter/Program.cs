@@ -17,7 +17,6 @@ using DataUtils.Http;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using System;
-using System.Configuration;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
@@ -749,8 +748,7 @@ namespace WebJob.Office365ActivityImporter
         {
             ConsoleApp.PrintStartupAndLoggingConfig(settings.ConnectionStrings.DatabaseConnectionString, settings.BuildLabel, settings.UserGroupsFilter, logger);
 
-            var efConnectionString = ConfigurationManager.ConnectionStrings["SPOInsightsEntities"].ConnectionString;
-            var sqlConnectionInfo = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(efConnectionString);
+            var sqlConnectionInfo = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(settings.ConnectionStrings.DatabaseConnectionString);
 
             logger.LogInformation("\nConfigured values:");
 

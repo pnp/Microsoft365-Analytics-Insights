@@ -12,7 +12,6 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
-using System.Configuration;
 using System.Diagnostics;
 using System.Linq;
 using System.Text;
@@ -186,7 +185,7 @@ namespace Tests.UnitTests
 
         private static void CreateFreshSyntheticSqlDatabase()
         {
-            var cs = ConfigurationManager.ConnectionStrings["SPOInsightsEntities"].ConnectionString;
+            var cs = TestsAppConfig.SqlConnectionString;
             var target = new SqlConnectionStringBuilder(cs);
             var catalog = Environment.GetEnvironmentVariable("BACKFILL_SYNTHETIC_SQL_CATALOG");
             var instance = Environment.GetEnvironmentVariable("BACKFILL_SYNTHETIC_SQL_INSTANCE");

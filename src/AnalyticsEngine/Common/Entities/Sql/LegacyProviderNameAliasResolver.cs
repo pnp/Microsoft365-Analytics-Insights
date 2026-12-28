@@ -17,8 +17,8 @@ namespace Common.Entities.Sql
     /// <remarks>
     /// <para>
     /// Azure App Service hands a connection string saved with type <c>SQLAzure</c> to a .NET Framework app
-    /// with <c>providerName="System.Data.SqlClient"</c>. The installer saves <c>SPOInsightsEntities</c>
-    /// that way and every existing deployment already has it, so EF is asked for the legacy name at
+    /// with <c>providerName="System.Data.SqlClient"</c>. The installer saves both database names
+    /// that way, so EF is asked for the legacy provider name at
     /// runtime regardless of which provider this build ships.
     /// </para>
     /// <para>

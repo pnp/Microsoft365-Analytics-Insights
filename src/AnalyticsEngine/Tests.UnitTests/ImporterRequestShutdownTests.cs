@@ -30,7 +30,11 @@ namespace Tests.UnitTests
             using (var stop = new CancellationTokenSource())
             using (var gate = new RequestGate())
             {
-                var settings = new AppConfig { ConnectionStrings = new AppConnectionStrings(_ => string.Empty) };
+                var settings = new AppConfig
+                {
+                    ConnectionStrings = new AppConnectionStrings(name =>
+                        name == AppConnectionStrings.DatabaseName ? TestsAppConfig.SqlConnectionString : null)
+                };
                 var updater = new UserMetadataUpdater(AnalyticsLogger.ConsoleOnlyTracer(), settings, new BlockingCredential(gate),
                     null, null, null, null, stop.Token);
                 var request = updater.UserLoader.LoadTenantSkus();

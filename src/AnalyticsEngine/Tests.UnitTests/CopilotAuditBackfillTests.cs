@@ -911,7 +911,7 @@ VALUES (@p0, N'Word', @userId, @p1);",
         }
 
         private static AnalyticsEntitiesContext TestDb()
-            => new AnalyticsEntitiesContext("name=SPOInsightsEntities", false, false);
+            => new AnalyticsEntitiesContext("name=" + TestsAppConfig.SqlName, false, false);
 
         private static async Task<CopilotAuditBackfillStateStore> NewStateWithJobAsync(int days = 1)
         {

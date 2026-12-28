@@ -58,8 +58,8 @@ namespace Tests.UnitTests
         {
             if (Environment.GetEnvironmentVariable(EnableVariable) != "1")
                 Assert.Inconclusive($"Benchmark only: set {EnableVariable}=1 to run it.");
-            if (!Guid.TryParse(System.Configuration.ConfigurationManager.AppSettings["TenantGUID"], out _))
-                Assert.Inconclusive("The importer's AppConfig needs a TenantGUID in the test config. Any GUID will do, the zero GUID for example: nothing calls the tenant.");
+            if (!Guid.TryParse(RuntimeSettings.Current.Read(RuntimeSettings.TenantId), out _))
+                Assert.Inconclusive("The importer needs Identity_TenantId or TenantGUID. Any GUID will do, the zero GUID for example: nothing calls the tenant.");
 
             var connection = BenchmarkConnection();
             var users = IntSetting(EnableVariable + "_USERS", 100);
@@ -316,7 +316,7 @@ namespace Tests.UnitTests
 
         private static string BenchmarkConnection()
         {
-            var unitTest = System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"]?.ConnectionString;
+            var unitTest = TestsAppConfig.SqlConnectionString;
             var configured = Environment.GetEnvironmentVariable(EnableVariable + "_CONNECTION");
             if (string.IsNullOrWhiteSpace(configured) && unitTest == null)
                 Assert.Inconclusive($"Set {EnableVariable}_CONNECTION to a LocalDB connection string.");

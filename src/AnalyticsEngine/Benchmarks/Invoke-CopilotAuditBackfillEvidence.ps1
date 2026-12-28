@@ -24,8 +24,11 @@ $configPath = (Resolve-Path "$TestAssembly.config").Path
 $originalConfig = [System.IO.File]::ReadAllBytes($configPath)
 try {
     [xml]$config = [System.IO.File]::ReadAllText($configPath)
-    ($config.configuration.appSettings.add | Where-Object key -eq 'TenantGUID').value = '00000000-0000-0000-0000-000000000000'
-    ($config.configuration.appSettings.add | Where-Object key -eq 'ClientID').value = '00000000-0000-0000-0000-000000000000'
+    foreach ($setting in $config.configuration.appSettings.add) {
+        if ($setting.key -in 'Identity_TenantId', 'Identity_ClientId', 'TenantGUID', 'ClientID') {
+            $setting.value = '00000000-0000-0000-0000-000000000000'
+        }
+    }
     $env:BACKFILL_SYNTHETIC_SCALE = '1'
     $test = 'Importer_Synthetic200kUserPagingEvidence'
     $label = 'memory'
@@ -40,7 +43,11 @@ try {
         $instanceCreated = $true
         $env:BACKFILL_SYNTHETIC_SQL_INSTANCE = $localDbInstance
         $env:BACKFILL_SYNTHETIC_SQL_CATALOG = 'UnitTestingAnalytics_Backfill_' + [guid]::NewGuid().ToString('N')
-        ($config.configuration.connectionStrings.add | Where-Object name -eq 'SPOInsightsEntities').connectionString = "Data Source=(localdb)\$localDbInstance;Initial Catalog=$env:BACKFILL_SYNTHETIC_SQL_CATALOG;Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True;App=EntityFramework"
+        $analytics = @($config.configuration.connectionStrings.add | Where-Object { $_.name -in 'Resources_AnalyticsDatabase', 'SPOInsightsEntities' })
+        if (!$analytics.Count) { throw 'Missing analytics connection string.' }
+        foreach ($entry in $analytics) {
+            $entry.connectionString = "Data Source=(localdb)\$localDbInstance;Initial Catalog=$env:BACKFILL_SYNTHETIC_SQL_CATALOG;Integrated Security=true;MultipleActiveResultSets=True;TrustServerCertificate=True;App=EntityFramework"
+        }
         Write-Host "Dedicated synthetic instance (stopped on exit, retained): $localDbInstance"
         Write-Host "New synthetic catalog (retained, never reused/dropped): $env:BACKFILL_SYNTHETIC_SQL_CATALOG"
     }

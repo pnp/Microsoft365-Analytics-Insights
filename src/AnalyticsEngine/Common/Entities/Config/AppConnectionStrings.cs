@@ -61,27 +61,47 @@ namespace Common.Entities.Config
             }
         }
 
-        public AppConnectionStrings() : this(name => ConfigurationManager.ConnectionStrings[name]?.ConnectionString)
+        public const string DatabaseName = "Resources_AnalyticsDatabase";
+        public const string LegacyDatabaseName = "SPOInsightsEntities";
+        public const string StorageName = "Resources_Storage";
+        public const string LegacyStorageName = "Storage";
+        public const string WebJobsStorage = "AzureWebJobsStorage";
+        public const string WebJobsDashboard = "AzureWebJobsDashboard";
+        public const string ServiceBusName = "Resources_ServiceBus";
+        public const string LegacyServiceBusName = "ServiceBus";
+
+        private static string Read(string name) => ConfigurationManager.ConnectionStrings[name]?.ConnectionString;
+
+        // EF must use name= (and thus the configured provider), not a bare name or a guessed local database.
+        internal static string DatabaseConnectionName => ResolveDatabaseName(Read, RuntimeSettings.Current.UseLegacyMirrors) ?? DatabaseName;
+
+        internal static string ResolveDatabaseName(Func<string, string> read, bool legacyMirrors)
+        {
+            var first = legacyMirrors ? LegacyDatabaseName : DatabaseName;
+            var second = legacyMirrors ? DatabaseName : LegacyDatabaseName;
+            if (!string.IsNullOrWhiteSpace(read(first))) return first;
+            if (!string.IsNullOrWhiteSpace(read(second))) return second;
+            return null;
+        }
+
+        public AppConnectionStrings() : this(Read, RuntimeSettings.Current.UseLegacyMirrors)
         {
         }
 
-        /// <param name="connectionStringByName">The connection string with a given name, or <c>null</c> when the
-        /// configuration has none.</param>
-        internal AppConnectionStrings(Func<string, string> connectionStringByName)
+        internal AppConnectionStrings(Func<string, string> read, bool legacyMirrors = false)
         {
-            var dbConnectionString = connectionStringByName("SPOInsightsEntities");
-            if (dbConnectionString == null)
-            {
-                throw new ConfigurationErrorsException("Missing SPOInsightsEntities connection string");
-            }
-            this.DatabaseConnectionString = dbConnectionString;
+            var database = ResolveDatabaseName(read, legacyMirrors);
+            if (database == null)
+                throw new ConfigurationErrorsException($"Missing {DatabaseName} (legacy {LegacyDatabaseName}) connection string.");
+            DatabaseConnectionString = read(database);
 
-            // Service Bus is optional: only the Teams calls import needs it.
-            this.ServiceBusConnectionString = connectionStringByName("ServiceBus");
+            // The previous installer removes ServiceBus when disabled. Do not revive a stale mirror.
+            ServiceBusConnectionString = legacyMirrors ? read(LegacyServiceBusName)
+                : read(ServiceBusName) ?? read(LegacyServiceBusName);
 
-            // Storage is optional too, as the Redis connection string was before it: without one (missing or empty),
-            // runtime state and the audit blob checkpoint are kept in memory instead. See StateStore.IsConfigured.
-            this.StorageConnectionString = connectionStringByName("Storage");
+            // Explicitly empty Storage selects in-memory state even if WebJobs host aliases exist.
+            StorageConnectionString = (legacyMirrors ? read(LegacyStorageName) ?? read(StorageName)
+                : read(StorageName) ?? read(LegacyStorageName)) ?? read(WebJobsStorage) ?? read(WebJobsDashboard);
         }
 
         public string DatabaseConnectionString { get; set; } = null;

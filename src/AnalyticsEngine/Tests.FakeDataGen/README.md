@@ -247,7 +247,7 @@ connection string the tool was started with.
 A finished run prints the two settings a web application needs:
 
 ```
-  connectionStrings   SPOInsightsEntities = Server=(localdb)\MSSQLLocalDB;Database=ContosoDemo_X;Integrated Security=True
+  connectionStrings   Resources_AnalyticsDatabase = Server=(localdb)\MSSQLLocalDB;Database=ContosoDemo_X;Integrated Security=True
   appSettings         ImportJobSettings = GraphUsersMetadata=True;GraphUsageReports=True;GraphCopilotUsageReports=True;Copilot=True;CopilotInteractionHistory=True;ActivityLog=True;WebTraffic=True;Calls=True;GraphTeams=True;SentEmails=True;ImportPowerPlatform=True;ImportDlp=True;CopilotStudioCredits=True;AzureCostManagement=True;CopilotCostManagement=True
   appSettings         CopilotCostConnectionEnabled = true
 ```
@@ -363,7 +363,7 @@ synthetic people and IDs:
 The Copilot Studio ledger above and these preview balances are separate sources; the
 report shows them side by side and never adds them together. The report starts with
 **no prices or productivity assumptions**: until an administrator sets them under
-**Administration > Copilot investment assumptions** (which needs the `Storage`
+**Administration > Copilot investment assumptions** (which needs the `Resources_Storage` (legacy `Storage`)
 connection string, e.g. `UseDevelopmentStorage=true` with Azurite), it shows the
 evidence and withholds every money figure. Any reader can try figures for themselves
 with **What-if** without saving them. To view it, the web application needs

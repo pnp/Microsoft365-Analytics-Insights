@@ -993,6 +993,8 @@ namespace Tests.UnitTests
                 Assert.AreEqual(HttpStatusCode.OK, none.StatusCode);
                 Assert.IsTrue(none.Headers.CacheControl.NoStore, "A new session must never be answered from an old one's reply.");
                 var json = JObject.Parse(await none.Content.ReadAsStringAsync());
+                Assert.IsTrue(new TestsAppConfig().ClientID == (string)json["applicationId"],
+                    "Role requests must identify the same application that the runtime uses.");
                 Assert.AreEqual(true, (bool)json["enforced"]);
                 Assert.AreEqual(false, (bool)json["permissions"]["administration"]);
                 Assert.AreEqual(false, (bool)json["permissions"]["seePii"]);

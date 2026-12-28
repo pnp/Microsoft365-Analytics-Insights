@@ -12,7 +12,7 @@ namespace Tests.UnitTests
         /// not name a LocalDB database.</summary>
         internal static string LocalDbConnectionStringOrInconclusive()
         {
-            var connection = System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"]?.ConnectionString;
+            var connection = TestsAppConfig.SqlConnectionString;
             if (connection == null || new SqlConnectionStringBuilder(connection).DataSource.IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) < 0)
                 Assert.Inconclusive("An isolated synthetic LocalDB test database is required.");
             return connection;

@@ -1,5 +1,5 @@
+using Common.Entities.Config;
 using Newtonsoft.Json;
-using System.Configuration;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -36,7 +36,7 @@ namespace Web.AnalyticsWeb.Controllers
                     ConversationContent = grant.ConversationContent,
                 },
                 Roles = new PortalRoleNames(),
-                ApplicationId = ConfigurationManager.AppSettings.Get("ClientID"),
+                ApplicationId = RuntimeSettings.Current.Read(RuntimeSettings.ClientId),
             };
 
             // A permission change only arrives with the next sign-in, and a browser must never answer a new

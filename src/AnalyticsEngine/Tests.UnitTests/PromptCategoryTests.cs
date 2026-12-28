@@ -1032,7 +1032,7 @@ namespace Tests.UnitTests
 
         private static ScratchDatabase NewDatabase()
         {
-            var connection = System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"]?.ConnectionString;
+            var connection = TestsAppConfig.SqlConnectionString;
             if (connection == null) Assert.Inconclusive("Local synthetic database config is required.");
             var builder = new SqlConnectionStringBuilder(connection);
             if (builder.DataSource.IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) < 0)

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Configuration;
 using System.Data.Entity.Infrastructure;
 using System.Data.Entity.Migrations;
 using Microsoft.Data.SqlClient;
@@ -59,9 +58,7 @@ namespace Tests.UnitTests
             // shared unit-test database to the latest schema as a side effect, and these tests only
             // need the server details.
             var master = MasterConnectionString();
-            var configured = ConfigurationManager.ConnectionStrings["SPOInsightsEntities"];
-
-            var scratch = new SqlConnectionStringBuilder(configured.ConnectionString) { InitialCatalog = name };
+            var scratch = new SqlConnectionStringBuilder(TestsAppConfig.SqlConnectionString) { InitialCatalog = name };
             if (scratch.DataSource.IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 scratch.TrustServerCertificate = true;
@@ -174,14 +171,14 @@ namespace Tests.UnitTests
 
         private static string MasterConnectionString()
         {
-            var configured = ConfigurationManager.ConnectionStrings["SPOInsightsEntities"];
+            var configured = TestsAppConfig.SqlConnectionString;
             if (configured == null)
             {
                 throw new InvalidOperationException(
-                    "The 'SPOInsightsEntities' connection string is missing, so no server is available to create a scratch database on.");
+                    "The analytics connection string is missing, so no server is available to create a scratch database on.");
             }
 
-            var master = new SqlConnectionStringBuilder(configured.ConnectionString) { InitialCatalog = "master" };
+            var master = new SqlConnectionStringBuilder(configured) { InitialCatalog = "master" };
             if (master.DataSource.IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 master.TrustServerCertificate = true;

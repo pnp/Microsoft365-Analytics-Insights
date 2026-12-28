@@ -16,6 +16,7 @@ using CloudInstallEngine;
 using CloudInstallEngine.Azure;
 using CloudInstallEngine.Azure.InstallTasks;
 using CloudInstallEngine.Models;
+using Common.Entities.Config;
 using Common.Entities.Installer;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -23,6 +24,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -342,6 +344,10 @@ namespace Tests.UnitTests.InstallTests
                 arm.Resource(AppSettings)["properties"] = new JObject
                 {
                     ["UserGroupsFilter"] = "Contoso pilot", ["ClientID"] = "old", ["ContosoEmpty"] = "",
+                    ["CopilotInteractionHistoryGroupsFilter"] = "Contoso trial", ["UseClientCertificate"] = "true",
+                    ["Identity_TenantDomain"] = "contoso.onmicrosoft.com", ["iDentity_ClientId"] = "stale",
+                    ["Resources_CognitiveEndpoint"] = "stale", ["CognitiveKey"] = "stale",
+                    ["AppInsightsConnectionString"] = "preserved on failed lookup",
                     ["iMpOrTjObSeTtInGs"] = "stale"
                 };
                 var operatorPair = new JObject { ["type"] = "PostgreSQL", ["value"] = "Contoso; preserve exactly " };
@@ -349,10 +355,12 @@ namespace Tests.UnitTests.InstallTests
                 arm.Resource(ConnectionStrings)["properties"] = new JObject
                 {
                     ["ContosoReporting"] = operatorPair, ["ServiceBusBackup"] = otherBus,
+                    ["resources_servicebus"] = otherBus, ["RESOURCES_ANALYTICSDATABASE"] = otherBus,
                     ["sToRaGe"] = otherBus, ["rEdIs"] = otherBus, ["sErViCeBuS"] = otherBus
                 };
 
-                foreach (var bus in new[] { "Contoso managed bus", null, null })
+                const string queue = "Endpoint=sb://contoso.servicebus.windows.net/;EntityPath=graphcalls";
+                foreach (var bus in new[] { queue + ";SharedAccessKeyName=example;SharedAccessKey=synthetic", null, null })
                 {
                     arm.Requests.Clear();
                     await ConfigureWebAppAsync(arm, bus);
@@ -360,6 +368,15 @@ namespace Tests.UnitTests.InstallTests
                         "PATCH " + Site, "PUT " + AppSettings, "PUT " + ConnectionStrings }, ConfigurationRequests(arm));
                     var settings = arm.Resource(AppSettings)["properties"];
                     Assert.AreEqual("Contoso pilot", (string)settings["UserGroupsFilter"]);
+                    Assert.AreEqual("Contoso trial", (string)settings["CopilotInteractionHistoryGroupsFilter"]);
+                    Assert.AreEqual("true", (string)settings["UseClientCertificate"]);
+                    Assert.AreEqual("contoso.onmicrosoft.com", (string)settings["Identity_TenantDomain"]);
+                    Assert.AreEqual("preserved on failed lookup", (string)settings["AppInsightsConnectionString"]);
+                    Assert.AreEqual("", (string)settings["Resources_CognitiveEndpoint"]);
+                    Assert.AreEqual("", (string)settings["Resources_CognitiveKey"]);
+                    Assert.AreEqual("", (string)settings["CognitiveKey"]);
+                    Assert.IsNull(settings["iDentity_ClientId"]);
+                    Assert.AreEqual(Sub, (string)settings["Identity_ClientId"]);
                     Assert.AreEqual("", (string)settings["ContosoEmpty"]);
                     Assert.AreEqual(Sub, (string)settings["ClientID"]);
                     Assert.IsNotNull(settings["ImportJobSettings"]);
@@ -369,7 +386,9 @@ namespace Tests.UnitTests.InstallTests
                     Assert.IsTrue(JToken.DeepEquals(otherBus, properties["ServiceBusBackup"]));
                     Assert.AreEqual("SQLAzure", (string)properties["SPOInsightsEntities"]["type"]);
                     Assert.AreEqual("Contoso SQL", (string)properties["SPOInsightsEntities"]["value"]);
-                    foreach (var name in new[] { "Storage", "AzureWebJobsStorage", "AzureWebJobsDashboard" })
+                    Assert.IsTrue(JToken.DeepEquals(properties["Resources_AnalyticsDatabase"], properties["SPOInsightsEntities"]));
+                    Assert.IsNull(properties["RESOURCES_ANALYTICSDATABASE"]);
+                    foreach (var name in new[] { "Resources_Storage", "Storage", "AzureWebJobsStorage", "AzureWebJobsDashboard" })
                     {
                         Assert.AreEqual("Custom", (string)properties[name]["type"]);
                         Assert.AreEqual("Contoso storage", (string)properties[name]["value"]);
@@ -377,15 +396,77 @@ namespace Tests.UnitTests.InstallTests
                     Assert.IsNull(properties["sToRaGe"]);
                     Assert.IsNull(properties["sErViCeBuS"]);
                     Assert.IsNull(properties["rEdIs"]);
+                    Assert.IsNull(properties["resources_servicebus"]);
                     if (bus == null)
+                    {
                         Assert.IsNull(properties["ServiceBus"]);
+                        Assert.IsNull(properties["Resources_ServiceBus"]);
+                    }
                     else
-                        Assert.AreEqual(bus, (string)properties["ServiceBus"]["value"]);
+                    {
+                        Assert.AreEqual(queue, (string)properties["ServiceBus"]["value"]);
+                        Assert.IsTrue(JToken.DeepEquals(properties["ServiceBus"], properties["Resources_ServiceBus"]));
+                    }
 
                     // The next run must also preserve an operator edit made since the previous one.
                     operatorPair["value"] = "Contoso revised";
                     properties["ContosoReporting"] = operatorPair.DeepClone();
                 }
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task AppService_CleanInstallSupportsRollbackAndLaterLegacyOnlyUpdates(bool entra)
+        {
+            using (var arm = new FakeArm())
+            {
+                arm.AddSite("1.2");
+                var config = new SolutionInstallConfig
+                {
+                    ActivityAccount = new AppRegistrationCredentials(Sub, "synthetic", Sub),
+                    CognitiveServicesEnabled = true,
+                    FoundryPromptEnabled = false
+                };
+                var tasks = new ConfigureAzureComponentsTasks(config, NullLogger.Instance, null, null, null);
+                var site = (await arm.Group.GetWebSiteAsync("contoso-web")).Value;
+                var sql = "Server=contoso.database.windows.net;Database=Contoso;" + (entra ? "" : "User Id=example;Password=synthetic");
+                await tasks.ConfigureWebApp(site, await arm.Plan("contoso-web"), sql, "UseDevelopmentStorage=true",
+                    new CognitiveServicesInfo { Endpoint = "https://contoso.example/", Key = "example" }, null,
+                    new AppInsightsInfo("id", "Contoso", "ApplicationId=synthetic"),
+                    "Endpoint=sb://contoso.servicebus.windows.net/;EntityPath=graphcalls", new Uri("https://contoso-vault.vault.azure.net/"));
+
+                var settings = new NameValueCollection();
+                foreach (var property in ((JObject)arm.Resource(AppSettings)["properties"]).Properties())
+                    settings.Add(property.Name, (string)property.Value);
+                var connections = (JObject)arm.Resource(ConnectionStrings)["properties"];
+                string Read(string name) => (string)connections[name]?["value"];
+                Assert.AreEqual(sql, Read("SPOInsightsEntities"));
+                Assert.AreEqual(sql, Read("Resources_AnalyticsDatabase"));
+                Assert.AreEqual(entra, DataUtils.Sql.AzureSqlTokenAuth.NeedsAccessToken(Read("Resources_AnalyticsDatabase")));
+                Assert.AreEqual("synthetic", settings["ClientSecret"]);
+                Assert.AreEqual("synthetic", settings["Identity_ClientSecret"]);
+                Assert.AreEqual(Sub, settings["Identity_TenantId"]);
+                Assert.AreEqual("example", settings["Resources_CognitiveKey"]);
+                Assert.AreEqual("ApplicationId=synthetic", settings["Resources_AppInsightsConnectionString"]);
+                Assert.AreEqual("https://contoso-vault.vault.azure.net/", settings["Resources_KeyVaultUrl"]);
+                Assert.AreEqual(settings["WebAppURL"], settings["Resources_WebAppUrl"]);
+
+                // A previous installer retains unfamiliar settings on update, but removes disabled ServiceBus.
+                settings["ClientSecret"] = "rotated";
+                settings["CognitiveEndpoint"] = settings["CognitiveKey"] = "";
+                connections["SPOInsightsEntities"]["value"] = "revised SQL";
+                connections["Storage"]["value"] = "revised storage";
+                connections.Remove("ServiceBus");
+                var runtime = new RuntimeSettings(settings);
+                var updated = new AppConnectionStrings(Read, runtime.UseLegacyMirrors);
+                Assert.AreEqual("rotated", runtime.Read(RuntimeSettings.ClientSecret));
+                Assert.AreEqual("", runtime.Read(RuntimeSettings.CognitiveEndpoint));
+                Assert.AreEqual("", runtime.Read(RuntimeSettings.CognitiveKey));
+                Assert.AreEqual("revised SQL", updated.SQL);
+                Assert.AreEqual("revised storage", updated.StorageConnectionString);
+                Assert.IsNull(updated.ServiceBusConnectionString);
             }
         }
 

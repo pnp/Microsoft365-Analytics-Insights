@@ -47,7 +47,7 @@ This is a Windows-based .NET Framework solution. To build it you will need:
   AnalyticsEngine solution doesn't need it.
 * **Azurite**, the Azure Storage emulator, listening for the Table service on
   `127.0.0.1:10002`. The sample debug configs in `deploy/Debug Config Files` set
-  `Storage` to `UseDevelopmentStorage=true`, and the importer and web app keep
+  `Resources_Storage` (legacy `Storage`) to `UseDevelopmentStorage=true`, and the importer and web app keep
   their runtime state (import checkpoints, delta tokens, Teams authorisation
   tokens) in that account's `AnalyticsState` table. Visual Studio ships it
   (`Common7\IDE\Extensions\Microsoft\Azure Storage Emulator\azurite.exe`), or
@@ -55,7 +55,7 @@ This is a Windows-based .NET Framework solution. To build it you will need:
   The Graph user refresh defers when it cannot read its checkpoint rather than
   starting a full crawl or stopping later Graph sections. The `StateStoreAzuriteTests`
   report Inconclusive. To run
-  without it, leave `Storage` empty instead: state is then kept in memory and
+  without it, leave `Resources_Storage` empty instead: state is then kept in memory and
   resets whenever the process restarts.
 
 A full end-to-end run also needs Azure resources (Azure SQL, App Service, a storage
@@ -95,13 +95,14 @@ Copy-Item "$t\ControlPanel\App.Debug.config" "$p\App.ControlPanel\"
 ```
 
 The unit-test, WebJob and web templates point SQL at `(localdb)\MSSQLLocalDB`
-(database `UnitTestingSPOInsights`) and `Storage` at Azurite. Their runtime
-credentials (`ClientID`, `ClientSecret`, `TenantGUID`) are empty:
+(database `UnitTestingSPOInsights`, connection `Resources_AnalyticsDatabase`) and
+`Resources_Storage` at Azurite. Their runtime credentials (`Identity_ClientId`,
+`Identity_ClientSecret`, `Identity_TenantId`) are empty:
 
-* **With no development tenant**, set `ClientID` and `TenantGUID` in
+* **With no development tenant**, set `Identity_ClientId` and `Identity_TenantId` in
   `Tests.UnitTests/App.Debug.config` to `00000000-0000-0000-0000-000000000000` and
-  leave `ClientSecret` empty. That's the identity CI uses for pull requests that
-  can't read its secrets. Don't leave `TenantGUID` empty: the configuration
+  leave `Identity_ClientSecret` empty. That's the identity CI uses for pull requests that
+  can't read its secrets. Don't leave `Identity_TenantId` empty: the configuration
   parses it as a GUID, so every test that reads the configuration would fail.
 * **To run against a development tenant**, fill in its runtime app
   registration. Never use a production tenant's credentials.
@@ -123,7 +124,7 @@ HTTPS for OIDC (for example, by using HTTPS to the backend). Avoid duplicating
 headers at the gateway, and preserve the stricter `no-referrer` on the Copilot
 cost callback.
 
-An HTTPS `WebAppURL` makes the portal session cookie `Secure` even behind TLS
+An HTTPS `Resources_WebAppUrl` (legacy `WebAppURL`) makes the portal session cookie `Secure` even behind TLS
 termination. It is `SameSite=Lax`; the separate OIDC nonce and billing callback
 cookies must still cross the sign-in POST. Do not blanket-override their cookie
 flags. Local HTTP smoke tests do not prove browser sign-in.
@@ -213,7 +214,9 @@ your own untracked `App.Debug.config`.
 msbuild src\AnalyticsEngine\Tests.UnitTests\Tests.UnitTests.csproj /restore /p:Configuration=Release
 ```
 
-For offline tests, prepare only the **generated**
+The Release test transform retains legacy CI substitution names for identity,
+Language, Storage and Service Bus; Debug samples use grouped names. For offline
+Release tests, prepare only the **generated**
 `src\AnalyticsEngine\Tests.UnitTests\bin\Release\Tests.UnitTests.dll.config`:
 replace the `ClientID` and `TenantGUID` tokens with
 `00000000-0000-0000-0000-000000000000`, set `TenantDomain` to
@@ -249,7 +252,7 @@ Never put local credentials or machine settings in tracked release configuration
   serially unless each run is given a separate instance via `STRESS_CONN`.
 * **Direct VSTest/Test Explorer.** Pure unit-test filters can still run directly
   without creating a database. Without the isolation runner, tests that use
-  `new AnalyticsEntitiesContext()`, `name=SPOInsightsEntities`, the default
+  `new AnalyticsEntitiesContext()`, `name=Resources_AnalyticsDatabase` (legacy `SPOInsightsEntities`), the default
   `AppConfig` SQL connection, or `FakeOfficeServicesDB` still use the generated
   configuration as-is. Run those SQL tests serially, with no other run or app
   using its catalogs, or use the isolation runner instead. Stable CI runs on
@@ -315,7 +318,7 @@ shared upload/signature code changes. These workloads are no longer tested on PR
 fails. To run the real site or an importer from Visual Studio, start `Web` or
 `WebJob.Office365ActivityImporter`, with a development tenant's runtime app
 registration in its Debug config. The site runs at `https://localhost:44307/`
-(`WebAppURL` in `Web.Debug.config`), so that registration needs it as a reply
+(`Resources_WebAppUrl` in `Web.Debug.config`), so that registration needs it as a reply
 URL, and your account needs the portal's app roles to see the Administration
 area: see the wiki's
 [Runtime App Reply URLs](https://github.com/pnp/Microsoft365-Analytics-Insights/wiki/Runtime%20App%20Reply%20URLs)

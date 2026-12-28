@@ -31,7 +31,7 @@ namespace Tests.UnitTests
         /// database on every machine and in CI.
         /// </summary>
         private static string TestDatabase =>
-            System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"].ConnectionString;
+            TestsAppConfig.SqlConnectionString;
 
         [TestCleanup]
         public void Cleanup()

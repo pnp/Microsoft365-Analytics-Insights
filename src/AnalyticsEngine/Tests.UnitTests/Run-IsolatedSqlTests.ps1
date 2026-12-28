@@ -65,9 +65,12 @@ try {
     $config = [xml]::new()
     $config.PreserveWhitespace = $true
     $config.Load($configPath)
-    $catalogs = @{
-        SPOInsightsEntities = "UT_Run_$id"
-        UnitTestingOffice365Services = "UT_Office_$id"
+    $analytics = @($config.configuration.connectionStrings.add | Where-Object { $_.name -in 'Resources_AnalyticsDatabase', 'SPOInsightsEntities' })
+    if (!$analytics.Count) { throw 'The generated test configuration is missing the analytics connection string.' }
+    $catalogs = @{ UnitTestingOffice365Services = "UT_Office_$id" }
+    # Both aliases, if present, must be isolated even when a test switches configuration.
+    foreach ($entry in $analytics) {
+        $catalogs[$entry.name] = "UT_Run_$id"
     }
     foreach ($name in $catalogs.Keys) {
         $entry = $config.SelectSingleNode("/configuration/connectionStrings/add[@name='$name']")
