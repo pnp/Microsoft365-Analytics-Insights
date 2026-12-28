@@ -93,7 +93,9 @@ namespace App.ControlPanel.Engine
 
         private void LogMessage(SqlError error)
         {
+            // 8153, "Warning: Null value is eliminated by an aggregate", only says that a total skipped a NULL.
             var severity = error.Message.IndexOf("outcome=Failed", StringComparison.OrdinalIgnoreCase) >= 0 ? "Error"
+                : error.Number == 8153 ? "Information"
                 : error.Message.IndexOf("warning", StringComparison.OrdinalIgnoreCase) >= 0
                   || error.Message.IndexOf("retry", StringComparison.OrdinalIgnoreCase) >= 0 ? "Warning" : "Information";
             Log($"MigrationSqlProgress: severity={severity} sqlError={error.Number}; {error.Message}");

@@ -164,7 +164,9 @@ IF EVENTDATA().value('(/EVENT_INSTANCE/TSQLCommand/CommandText)[1]', 'nvarchar(m
                 db.Execute("DROP TRIGGER synthetic_interruption ON DATABASE;");
                 Assert.IsTrue(WriteIsRefused(db));
                 Assert.AreEqual(0, Stamps(db));
-                StringAssert.Contains(Preflight(db).Single(), "outcome=CheckpointFound");
+                var checkpoint = Preflight(db).Single();
+                StringAssert.Contains(checkpoint, "outcome=CheckpointFound");
+                StringAssert.StartsWith(checkpoint, "Information: ", "A warning is repeated in the install summary, after this run has finished the upgrade.");
                 using (var connection = new SqlConnection(Unpooled(db)))
                 {
                     connection.Open();
