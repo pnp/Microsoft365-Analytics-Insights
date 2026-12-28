@@ -86,6 +86,32 @@ namespace Tests.UnitTests
             new PortalTestHost(controllers, PortalTestHost.SignedIn(PortalRoles.Administration), PortalAccessPolicy.Enforcing,
                 crossSiteDefence: true);
 
+        [TestMethod]
+        public void Cors_WhenOriginLoadingFails_DeniesAndRetriesOnNextRequest()
+        {
+            OrgUrlCorsPolicy.Reset();
+            try
+            {
+                var attempts = 0;
+                CorsPolicy Load()
+                {
+                    if (++attempts == 1) throw new InvalidOperationException("Synthetic database outage");
+                    var policy = new CorsPolicy();
+                    policy.Origins.Add("https://contoso.example");
+                    return policy;
+                }
+
+                Assert.IsFalse(OrgUrlCorsPolicy.IsOriginAllowed("https://contoso.example", Load));
+                Assert.IsTrue(OrgUrlCorsPolicy.IsOriginAllowed("https://contoso.example", Load));
+                Assert.IsFalse(OrgUrlCorsPolicy.IsOriginAllowed("https://other.example", Load));
+                Assert.AreEqual(2, attempts);
+            }
+            finally
+            {
+                OrgUrlCorsPolicy.Reset();
+            }
+        }
+
         private static HttpRequestMessage Request(HttpMethod method, string url, bool portalHeader, string fetchSite = null)
         {
             var request = new HttpRequestMessage(method, url);

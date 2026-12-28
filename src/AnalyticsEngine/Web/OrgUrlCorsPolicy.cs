@@ -51,16 +51,22 @@ namespace Web.AnalyticsWeb
         /// </summary>
         public static bool IsOriginAllowed(string origin)
         {
-            EnsureLoaded();
+            return IsOriginAllowed(origin, () =>
+                new AllowCorsForOrgUrlsAttribute().GetPolicyAsync(null, PolicyName).GetAwaiter().GetResult());
+        }
+
+        internal static bool IsOriginAllowed(string origin, Func<CorsPolicy> loadPolicy)
+        {
+            EnsureLoaded(loadPolicy);
 
             if (_allowAny) return true;
             if (string.IsNullOrWhiteSpace(origin)) return false;
 
             // Ordinal comparison against the normalised (lower-cased) set, matching the original.
-            return _cached.Contains(origin.ToLowerInvariant(), StringComparer.Ordinal);
+            return _cached?.Contains(origin.ToLowerInvariant(), StringComparer.Ordinal) == true;
         }
 
-        private static void EnsureLoaded()
+        private static void EnsureLoaded(Func<CorsPolicy> loadPolicy)
         {
             if (_cached != null) return;
 
@@ -71,8 +77,7 @@ namespace Web.AnalyticsWeb
                 List<string> normalised;
                 try
                 {
-                    var provider = new AllowCorsForOrgUrlsAttribute();
-                    var policy = provider.GetPolicyAsync(null, PolicyName).GetAwaiter().GetResult();
+                    var policy = loadPolicy();
 
                     _allowAny = policy.AllowAnyOrigin;
                     normalised = policy.Origins.ToList();
