@@ -8,6 +8,7 @@ using Azure.Core.Pipeline;
 using Azure.ResourceManager;
 using Azure.ResourceManager.AppService;
 using Azure.ResourceManager.Automation;
+using Azure.ResourceManager.Automation.Models;
 using Azure.ResourceManager.KeyVault;
 using Azure.ResourceManager.KeyVault.Models;
 using Azure.ResourceManager.Resources;
@@ -152,6 +153,43 @@ namespace Tests.UnitTests.InstallTests
                 Assert.AreEqual("Operator schedule", (string)restored["schedule"]["name"]);
                 Assert.AreEqual("weekly", (string)restored["parameters"]["MaintenanceType"]);
                 Assert.IsNull((string)restored["runOn"]);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(201, true)]
+        [DataRow(200, true)]
+        [DataRow(200, false)]
+        public async Task MaintenanceTarget_NullIdOnWrite_RequiresMatchingReadback(int status, bool persisted)
+        {
+            using (var arm = new FakeArm())
+            {
+                const string account = Rg + "/providers/Microsoft.Automation/automationAccounts/contoso";
+                const string name = "DatabaseMaintenanceTarget";
+                const string path = account + "/variables/" + name;
+                arm.Add(account, new JObject { ["name"] = "contoso", ["location"] = "westus", ["properties"] = new JObject() });
+                var target = new AutomationVariableCreateOrUpdateContent(name)
+                {
+                    Value = System.Text.Json.JsonSerializer.Serialize("{\"Database\":\"Contoso\"}"),
+                    IsEncrypted = false
+                };
+                var reply = new JObject
+                {
+                    ["name"] = name, ["id"] = null,
+                    ["properties"] = new JObject { ["value"] = target.Value, ["isEncrypted"] = false }
+                };
+                var stored = (JObject)reply.DeepClone();
+                stored["properties"]["value"] = persisted ? "\"{\\\"Database\\\":\\\"Contoso\\\"}\"" : "\"stale\"";
+                arm.Add(path, stored);
+                arm.OverrideResponse = (method, url) => method == "PUT" && url == path
+                    ? FakeArm.Json((HttpStatusCode)status, reply) : null;
+                var variables = arm.Group.GetAutomationAccounts().Get("contoso").Value.GetAutomationVariables();
+                var write = ConfigureAzureComponentsTasks.SetMaintenanceTargetAsync(variables, target, CancellationToken.None);
+                if (persisted)
+                    await write;
+                else
+                    await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => write);
+                Assert.AreEqual(1, arm.Requests.Count(r => r.Method == "GET" && r.Path == path));
             }
         }
 

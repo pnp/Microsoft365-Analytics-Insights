@@ -109,8 +109,7 @@ namespace App.ControlPanel.Engine
             {
                 try
                 {
-                    var target = MaintenanceTarget(dbInfo);
-                    await automationAccount.GetAutomationVariables().CreateOrUpdateAsync(WaitUntil.Completed, target.Name, target, CancellationToken);
+                    await SetMaintenanceTargetAsync(automationAccount.GetAutomationVariables(), MaintenanceTarget(dbInfo), CancellationToken);
                 }
                 catch (Exception ex) when (!CancellationToken.IsCancellationRequested)
                 {
@@ -723,6 +722,24 @@ namespace App.ControlPanel.Engine
                 IsEncrypted = false,
                 Description = "Installer-managed SQL target and authentication mode for Database_Maintenance"
             };
+        }
+
+        internal static async Task SetMaintenanceTargetAsync(AutomationVariableCollection variables,
+            AutomationVariableCreateOrUpdateContent target, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await variables.CreateOrUpdateAsync(WaitUntil.Completed, target.Name, target, cancellationToken);
+            }
+            catch (ArgumentNullException ex) when (ex.ParamName == "resourceId")
+            {
+                // Azure/azure-sdk-for-net#34261: a successful PUT can return a null id. Verify the
+                // stored string (not its JSON escaping) before publishing a job that can delete history.
+                var stored = (await variables.GetAsync(target.Name, cancellationToken)).Value.Data.Value;
+                if (string.IsNullOrWhiteSpace(stored) ||
+                    JsonSerializer.Deserialize<string>(stored) != JsonSerializer.Deserialize<string>(target.Value))
+                    throw new InvalidOperationException("Automation did not confirm the requested maintenance target.", ex);
+            }
         }
 
         async Task InstallSolutionContent(
