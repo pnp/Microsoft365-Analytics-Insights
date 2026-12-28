@@ -66,10 +66,10 @@ namespace Tests.UnitTests
                 StringAssert.Contains(preflight[0], "Information: ");
                 StringAssert.Contains(preflight[0], "dbo.copilot_interactions has 30 rows");
 
-                Migrator(db).Update();
+                Migrator(db).Update(MigrationId);
 
                 Assert.AreEqual(0, Preflight(db).Count, "There is nothing left to estimate.");
-                Assert.AreEqual(0, Migrator(db).GetPendingMigrations().Count());
+                Assert.AreEqual(MigrationId, Migrator(db).GetDatabaseMigrations().First());
                 AssertWidened(db, before, data);
 
                 db.Execute($@"SET IDENTITY_INSERT dbo.copilot_interactions ON;
@@ -132,7 +132,7 @@ IF NEXT VALUE FOR dbo.synthetic_changes % 19 = 0 THROW 59999, N'synthetic interr
                 Assert.AreEqual(0, RunManualScript(db).Count, "Running it again is harmless...");
                 Assert.AreEqual(1, Stamps(db), "...and records nothing twice.");
                 AssertWidened(db, before, data);
-                Assert.AreEqual(0, Migrator(db).GetPendingMigrations().Count(), "The installer has nothing left to do after a manual run.");
+                Assert.AreEqual(MigrationId, Migrator(db).GetDatabaseMigrations().First(), "EF recognises the manual upgrade.");
             }
         }
 
@@ -212,7 +212,7 @@ IF EVENTDATA().value('(/EVENT_INSTANCE/TSQLCommand/CommandText)[1]', 'nvarchar(m
                 Assert.AreEqual("100", db.Scalar(permissions));
                 Assert.AreEqual(1, Stamps(db));
                 Assert.IsFalse(WriteIsRefused(db));
-                AssertWidened(db, before, data);
+                AssertWidened(db, before, data, includesMaintenance: installer);
             }
         }
 
@@ -655,7 +655,7 @@ IF APPLOCK_MODE(N'public', N'WidenCopilotInteractionIds', N'Session') <> N'Exclu
                     StringAssert.Contains(log.Last(), "Database initialised successfully");
                     Assert.IsFalse(log.Any(m => m.Contains("outcome=Failed")));
                 }
-                AssertWidened(db, before, data);
+                AssertWidened(db, before, data, includesMaintenance: true);
                 Assert.AreEqual(1, Stamps(db));
             }
         }
@@ -735,7 +735,7 @@ IF APPLOCK_MODE(N'public', N'WidenCopilotInteractionIds', N'Session') <> N'Exclu
                 Assert.IsTrue(progress.First() < 10 && progress.Last() > 50 && progress.Last() < 100, string.Join(", ", progress));
                 CollectionAssert.AreEqual(progress.OrderBy(p => p).ToList(), progress, "What the first connection did is not counted again.");
                 StringAssert.Contains(log.Last(), "Database initialised successfully");
-                AssertWidened(db, before, data);
+                AssertWidened(db, before, data, includesMaintenance: true);
                 Assert.AreEqual(1, Stamps(db));
             }
         }
@@ -1061,10 +1061,16 @@ GRANT EXECUTE ON conversation_content.read_thread TO contoso_readers;");
             Assert.AreEqual("bigint", IdType(db));
         }
 
-        private static void AssertWidened(ScratchDatabase db, List<string> before, List<string> data)
+        private static void AssertWidened(ScratchDatabase db, List<string> before, List<string> data, bool includesMaintenance = false)
         {
             var changed = new Regex(@"^(column .*\binteraction_id|column .*\bcursor_(in|out)_interaction_id|column dbo\.copilot_interactions\.id|column dbo\.copilot_interaction_keywords\.id|type .*\binteraction_id)=int ");
             var expected = before.Select(d => changed.Replace(d, "$1=bigint ")).ToList();
+            if (includesMaintenance)
+            {
+                expected.Add("object dbo.database_maintenance USER_TABLE");
+                expected.Add("object conversation_content.prune_interaction_history SQL_STORED_PROCEDURE");
+                expected.Sort(StringComparer.Ordinal);
+            }
             var after = Definitions(db);
             CollectionAssert.AreEqual(expected, after, "Only the type of the IDs changes. Missing: " + string.Join("; ", expected.Except(after))
                 + ". Added: " + string.Join("; ", after.Except(expected)));

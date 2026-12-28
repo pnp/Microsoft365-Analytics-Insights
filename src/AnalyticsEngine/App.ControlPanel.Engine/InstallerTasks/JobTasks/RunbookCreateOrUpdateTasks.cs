@@ -1,4 +1,5 @@
 ﻿using App.ControlPanel.Engine.Entities;
+using App.ControlPanel.Engine.InstallerTasks.Tasks;
 using Azure;
 using Azure.Core;
 using Azure.ResourceManager.Automation;
@@ -54,9 +55,16 @@ namespace App.ControlPanel.Engine.InstallerTasks.JobTasks
 
     public class ProfilingScriptDatabaseMaintenancePSRunbookUploadTask : RunbookUploadTask
     {
-        public ProfilingScriptDatabaseMaintenancePSRunbookUploadTask(TaskConfig config, ILogger logger, AzureLocation azureLocation, Dictionary<string, string> tags)
+        internal const string RunbookName = "Database_Maintenance";
+        private readonly string _worker;
+        private readonly bool _privateOnly;
+
+        public ProfilingScriptDatabaseMaintenancePSRunbookUploadTask(TaskConfig config, ILogger logger, AzureLocation azureLocation,
+            Dictionary<string, string> tags, string worker = null, bool privateOnly = false)
             : base(config, logger, azureLocation, tags)
         {
+            _worker = worker;
+            _privateOnly = privateOnly;
         }
 
         public override Task<RunbookFileLocalLocations> ExecuteTaskReturnResult(object contextArg)
@@ -65,9 +73,66 @@ namespace App.ControlPanel.Engine.InstallerTasks.JobTasks
             var context = base.EnsureContextArgType<RunbookFileLocalLocations>(contextArg);
 
             // Name and script location
-            _config.Add(TaskConfig.GetConfigForName("Database_Maintenance"));
+            _config.Add(TaskConfig.GetConfigForName(RunbookName));
             _config.Add(CONFIG_PARAM_FILE_LOCATION, context.DatabaseMaintenancePS);
             return base.ExecuteTaskReturnResult(contextArg);
+        }
+
+        internal override async Task AfterPublishAsync(AutomationAccountResource account)
+        {
+            if (_privateOnly && string.IsNullOrWhiteSpace(_worker))
+            {
+                _logger.LogWarning("Weekly database maintenance requires a Hybrid Runbook Worker for private SQL. No schedule was added.");
+                return;
+            }
+            var jobs = account.GetAutomationJobSchedules();
+            var hasWeeklyLink = false;
+            var defaultInUse = false;
+            foreach (var job in jobs.GetAll(cancellationToken: CancellationToken))
+            {
+                var link = job.Data;
+                if (!string.Equals(link.RunbookName, RunbookName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (link.Parameters.Any(p => string.Equals(p.Key, "MaintenanceType", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(p.Value, "weekly", StringComparison.OrdinalIgnoreCase)))
+                {
+                    hasWeeklyLink = true;
+                    if (!_privateOnly || !string.IsNullOrWhiteSpace(link.RunOn))
+                    {
+                        _logger.LogInformation($"Preserving existing weekly maintenance link to '{link.ScheduleName}'.");
+                        continue;
+                    }
+
+                    // A sandbox link cannot reach private SQL. Keep the same schedule, ID and parameters;
+                    // never unlink an operator's job if the service refuses the change.
+                    if (!link.JobScheduleId.HasValue)
+                    {
+                        _logger.LogWarning($"Missing job schedule ID. Set Run on for '{link.ScheduleName}' to '{_worker}' in Automation.");
+                        continue;
+                    }
+                    var updated = new AutomationJobScheduleCreateOrUpdateContent(
+                        new ScheduleAssociationProperty { Name = link.ScheduleName },
+                        new RunbookAssociationProperty { Name = link.RunbookName }) { RunOn = _worker };
+                    foreach (var parameter in link.Parameters) updated.Parameters.Add(parameter);
+                    var result = await jobs.CreateOrUpdateAsync(WaitUntil.Completed, link.JobScheduleId.Value, updated, cancellationToken: CancellationToken);
+                    if (!string.Equals(result.Value.Data.RunOn, _worker, StringComparison.OrdinalIgnoreCase))
+                        _logger.LogWarning($"Verify Run on for '{link.ScheduleName}' in Automation. Private SQL requires Hybrid Worker group '{_worker}'.");
+                }
+                else if (string.Equals(link.ScheduleName, AutomationAccountTask.MaintenanceSchedule, StringComparison.OrdinalIgnoreCase))
+                    defaultInUse = true;
+            }
+            if (hasWeeklyLink) return;
+            if (defaultInUse)
+            {
+                _logger.LogWarning($"'{AutomationAccountTask.MaintenanceSchedule}' is already linked to {RunbookName} with different parameters. Check MaintenanceType=weekly in Automation.");
+                return;
+            }
+
+            var content = new AutomationJobScheduleCreateOrUpdateContent(
+                new ScheduleAssociationProperty { Name = AutomationAccountTask.MaintenanceSchedule },
+                new RunbookAssociationProperty { Name = RunbookName }) { RunOn = _worker };
+            content.Parameters.Add("MaintenanceType", "weekly");
+            await jobs.CreateOrUpdateAsync(WaitUntil.Completed, Guid.NewGuid(), content, cancellationToken: CancellationToken);
+            _logger.LogInformation($"Linked {RunbookName} to '{AutomationAccountTask.MaintenanceSchedule}' for weekly maintenance.");
         }
     }
 
@@ -101,6 +166,8 @@ namespace App.ControlPanel.Engine.InstallerTasks.JobTasks
         // Deploying the profiling runbooks is a secondary feature: a failure here must never abort the
         // rest of the install. The job loop logs the failure and continues (SequentialTaskListInstallJob).
         public override bool IsCritical => false;
+
+        internal virtual Task AfterPublishAsync(AutomationAccountResource account) => Task.CompletedTask;
 
         public override async Task<RunbookFileLocalLocations> ExecuteTaskReturnResult(object contextArg)
         {
@@ -158,6 +225,7 @@ namespace App.ControlPanel.Engine.InstallerTasks.JobTasks
 
                     _logger.LogInformation($"Created/updated runbook '{runbook.Data.Name}' successfully");
                     await base.EnsureTagsOnExisting(runbook.Data.Tags, runbook.GetTagResource());
+                    await AfterPublishAsync(automationAccount);
                     return context;
                 }
                 catch (RequestFailedException ex) when (IsDifferentKindError(ex) && attempt < MAX_ATTEMPTS)

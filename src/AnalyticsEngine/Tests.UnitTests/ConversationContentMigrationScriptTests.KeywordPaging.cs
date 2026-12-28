@@ -21,6 +21,7 @@ namespace Tests.UnitTests
         private const string CandidatePagingId = "202612182125001_PreserveConversationKeywordCandidates";
         private const string RepairCheckpointId = "202612190940001_CheckpointCopilotTurnRepair";
         private const string WideInteractionIdsId = "202612221200001_WidenCopilotInteractionIds";
+        private const string DatabaseMaintenanceId = "202612281500001_DatabaseMaintenance";
 
         private static string KeywordScript(string id) =>
             File.ReadAllText(Path.Combine(Path.GetDirectoryName(FindThreadsScriptPath()), id + ".manual.sql"));
@@ -189,6 +190,9 @@ FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'budget-next', N'b
                     errors = RunLikeSqlcmd(connection, visibleScript);
                     Assert.IsTrue(errors.Count > 0);
                     StringAssert.Contains(errors[0], TeamsReplayPredecessorId);
+                    errors = RunLikeSqlcmd(connection, KeywordScript(DatabaseMaintenanceId));
+                    Assert.IsTrue(errors.Count > 0);
+                    StringAssert.Contains(errors[0], WideInteractionIdsId);
                     Assert.AreEqual(42, Scalar(connection, "SELECT 42;"), "The missing-predecessor guard must leave the session usable.");
                 }
                 Assert.AreEqual(previous, db.Scalar(procedure));
@@ -202,7 +206,7 @@ FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'budget-next', N'b
                 Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
 JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{KeywordPagingPredecessorId}' AND p.ContextKey = n.ContextKey
 WHERE n.MigrationId = N'{KeywordPagingId}' AND n.Model = p.Model;"));
-                CollectionAssert.AreEqual(new[] { CandidatePagingId, TeamsReplayPredecessorId, VisibleKeywordId, RepairCheckpointId, WideInteractionIdsId },
+                CollectionAssert.AreEqual(new[] { CandidatePagingId, TeamsReplayPredecessorId, VisibleKeywordId, RepairCheckpointId, WideInteractionIdsId, DatabaseMaintenanceId },
                     migrator.GetPendingMigrations().ToArray());
 
                 string Definition() => ((string)db.Scalar(procedure)).Replace("\r\n", "\n").Trim();
@@ -229,6 +233,10 @@ JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{TeamsReplayPredecessorId}' A
 WHERE n.MigrationId = N'{VisibleKeywordId}' AND n.Model = p.Model;"));
                 db.ExecuteScript(KeywordScript(RepairCheckpointId), quotedIdentifierOn: false);
                 db.ExecuteScript(KeywordScript(WideInteractionIdsId), quotedIdentifierOn: false);
+                db.ExecuteScript(KeywordScript(DatabaseMaintenanceId), quotedIdentifierOn: false);
+                db.Execute("UPDATE dbo.database_maintenance SET retention_days = 730, revision = 1 WHERE id = 1;");
+                db.ExecuteScript(KeywordScript(DatabaseMaintenanceId), quotedIdentifierOn: false);
+                Assert.AreEqual(730, db.Scalar("SELECT retention_days FROM dbo.database_maintenance WHERE id = 1;"));
                 var wide = Definition();
                 Assert.AreEqual(visible, wide.Replace("interaction_id bigint", "interaction_id int").Replace("@cursor_id bigint", "@cursor_id int"), "Widening the ID changes only its type.");
                 Assert.AreEqual(0, Count(db, compiledAsSqlcmdDefaults));

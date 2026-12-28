@@ -375,18 +375,19 @@ namespace Tests.UnitTests
         // ----- Import aggressiveness preset & cadence knobs (issue #161) -----
 
         [TestMethod]
-        public void ImportAggressiveness_EmptyAppSetting_DefaultsToHigh()
+        public void ImportAggressiveness_EmptyAppSetting_DefaultsToBalanced()
         {
             ConfigurationManager.AppSettings.Set(ImportAggressiveness, string.Empty);
-            Assert.AreEqual(ImportAggressivenessLevel.High, new AppConfig().ImportAggressiveness,
-                "Default must be High so upgrading never silently slows an existing deployment down.");
+            Assert.AreEqual(ImportAggressivenessLevel.Balanced, new AppConfig().ImportAggressiveness);
         }
 
         [TestMethod]
-        public void ImportAggressiveness_InvalidAppSetting_DefaultsToHigh()
+        public void ImportAggressiveness_InvalidAppSetting_DefaultsToBalanced()
         {
             ConfigurationManager.AppSettings.Set(ImportAggressiveness, "turbo");
-            Assert.AreEqual(ImportAggressivenessLevel.High, new AppConfig().ImportAggressiveness);
+            Assert.AreEqual(ImportAggressivenessLevel.Balanced, new AppConfig().ImportAggressiveness);
+            ConfigurationManager.AppSettings.Set(ImportAggressiveness, "99");
+            Assert.AreEqual(ImportAggressivenessLevel.Balanced, new AppConfig().ImportAggressiveness);
         }
 
         [TestMethod]
@@ -473,12 +474,8 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void NoAppSettingsAtAll_ReproducesLegacyStableBehaviour()
+        public void NoAppSettingsAtAll_UsesBalancedDefaults()
         {
-            // Upgrade-parity guard. An existing deployment upgrading to this build has none of the new
-            // AppSettings, so every knob must land on the pre-throttling ("stable") value. If any of these
-            // change, the upgrade silently slows customers' imports down - which is exactly what the
-            // throttling work must NOT do by default.
             foreach (var key in _trackedKeys)
             {
                 ConfigurationManager.AppSettings.Set(key, string.Empty);
@@ -486,12 +483,12 @@ namespace Tests.UnitTests
 
             var cfg = new AppConfig();
 
-            Assert.AreEqual(ImportAggressivenessLevel.High, cfg.ImportAggressiveness, "Preset must default to High.");
-            Assert.AreEqual(20, cfg.MaxAuditReportLoadConcurrency, "Legacy audit-load concurrency was a hardcoded 20.");
-            Assert.AreEqual(20, cfg.MaxSqlCommitConcurrency, "Legacy SQL-commit concurrency was a hardcoded 20.");
-            Assert.AreEqual(10, cfg.ImportCyclePauseMinutes, "Legacy cycle pause was a hardcoded 10 minutes.");
-            Assert.AreEqual(0, cfg.GraphMetadataImportIntervalHours, "Legacy ran the static Graph imports every cycle.");
-            Assert.AreEqual(0, cfg.GraphTeamsImportIntervalHours, "Legacy ran the Teams crawl every cycle.");
+            Assert.AreEqual(ImportAggressivenessLevel.Balanced, cfg.ImportAggressiveness);
+            Assert.AreEqual(8, cfg.MaxAuditReportLoadConcurrency);
+            Assert.AreEqual(8, cfg.MaxSqlCommitConcurrency);
+            Assert.AreEqual(10, cfg.ImportCyclePauseMinutes);
+            Assert.AreEqual(24, cfg.GraphMetadataImportIntervalHours);
+            Assert.AreEqual(24, cfg.GraphTeamsImportIntervalHours);
             Assert.AreEqual(0, cfg.ImportStartStaggerMinutes, "Legacy had no start stagger.");
         }
 
@@ -504,16 +501,14 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
-        public void GraphMetadataImportIntervalHours_EmptyOrInvalid_DefaultsToZero()
+        public void GraphMetadataImportIntervalHours_EmptyOrInvalid_DefaultsToDaily()
         {
-            // Default preset is High, whose non-fresh Graph interval is 0 (every cycle = legacy behaviour).
             ConfigurationManager.AppSettings.Set(ImportAggressiveness, string.Empty);
             ConfigurationManager.AppSettings.Set(GraphMetadataImportIntervalHours, string.Empty);
-            Assert.AreEqual(0, new AppConfig().GraphMetadataImportIntervalHours,
-                "With the default High preset the gate is off, matching pre-throttling behaviour.");
+            Assert.AreEqual(24, new AppConfig().GraphMetadataImportIntervalHours);
 
             ConfigurationManager.AppSettings.Set(GraphMetadataImportIntervalHours, "nope");
-            Assert.AreEqual(0, new AppConfig().GraphMetadataImportIntervalHours);
+            Assert.AreEqual(24, new AppConfig().GraphMetadataImportIntervalHours);
         }
 
         [TestMethod]

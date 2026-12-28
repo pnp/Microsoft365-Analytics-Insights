@@ -1,4 +1,5 @@
 ﻿using App.ControlPanel.Engine.InstallerTasks.JobTasks;
+using App.ControlPanel.Engine.InstallerTasks.Tasks;
 using Azure.ResourceManager.Automation;
 using Azure.ResourceManager.Resources;
 using CloudInstallEngine;
@@ -31,12 +32,19 @@ namespace App.ControlPanel.Engine.InstallerTasks
             var commonConfig = TaskConfig.GetConfigForPropAndVal(RunbookUploadTask.CONFIG_PARAM_AUTOMATION_ACCOUNT_NAME, automationAccount.Data.Name);
 
             var runbookCreateOrUpdateAggregationStatusPS = new ProfilingScriptAggregationStatusPSRunbookUploadTask(commonConfig.Clone(), logger, config.AzureLocation, tagsDic);
-            var runbookCreateOrUpdateDatabaseMaintenancePS = new ProfilingScriptDatabaseMaintenancePSRunbookUploadTask(commonConfig.Clone(), logger, config.AzureLocation, tagsDic);
+            var network = config.NetworkConfig;
+            var worker = network?.Enabled == true && !string.IsNullOrWhiteSpace(network.HybridWorkerVmResourceId)
+                ? AutomationAccountTask.WorkerGroupName(config.AutomationAccountName) : null;
+            var runbookCreateOrUpdateDatabaseMaintenancePS = new ProfilingScriptDatabaseMaintenancePSRunbookUploadTask(
+                commonConfig.Clone(), logger, config.AzureLocation, tagsDic, worker, network?.Enabled == true && !network.AllowPublicAccess);
             var runbookCreateOrUpdateWeeklyPS = new ProfilingScriptWeeklyPSRunbookUploadTask(commonConfig.Clone(), logger, config.AzureLocation, tagsDic);
 
             // First task forwards the LocalStorageInstallSourceInfo passed in from the parent job into the locate task.
             AddTask(new PassResultOnlyTask(logger));
-            AddTasks(new List<BaseInstallTask>() { profilingScriptsLocate, runbookCreateOrUpdateAggregationStatusPS, runbookCreateOrUpdateDatabaseMaintenancePS, runbookCreateOrUpdateWeeklyPS });
+            AddTask(profilingScriptsLocate);
+            AddTask(runbookCreateOrUpdateDatabaseMaintenancePS);
+            if (config.SolutionConfig.ImportTaskSettings.GraphUsageReports)
+                AddTasks(new List<BaseInstallTask> { runbookCreateOrUpdateAggregationStatusPS, runbookCreateOrUpdateWeeklyPS });
         }
     }
 }

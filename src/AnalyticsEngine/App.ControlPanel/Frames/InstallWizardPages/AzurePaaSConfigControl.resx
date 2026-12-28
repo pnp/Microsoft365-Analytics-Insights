@@ -158,6 +158,9 @@
         RK5CYII=
 </value>
   </data>
+  <data name="Automation.Maintenance" xml:space="preserve">
+    <value>Runs weekly SQL maintenance. New databases keep 365 days of history. On upgrades, enable cleanup in portal Administration.</value>
+  </data>
   <data name="HealthMonitoring.Enabled" xml:space="preserve">
     <value>Enable Azure Monitor health alerts</value>
   </data>

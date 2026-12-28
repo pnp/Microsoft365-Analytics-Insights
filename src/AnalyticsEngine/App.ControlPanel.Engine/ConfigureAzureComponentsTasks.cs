@@ -409,7 +409,7 @@ namespace App.ControlPanel.Engine
         /// Grants the Automation account's managed identity access to the analytics database.
         /// </summary>
         /// <remarks>
-        /// The Graph usage-report maintenance runbooks connect to the database directly. With SQL
+        /// The database maintenance and profiling runbooks connect to the database directly. With SQL
         /// authentication they use the stored "SQLCredential"; with Microsoft Entra ID there is no
         /// credential to store, so they authenticate as the Automation account and need a contained user.
         /// They run Ola Hallengren's IndexOptimize and create/drop objects in the profiling schema, so
@@ -439,7 +439,7 @@ namespace App.ControlPanel.Engine
             if (principalId == null || principalId == Guid.Empty)
             {
                 _logger.LogWarning(
-                    "The Automation account has no system-assigned managed identity, so the Graph usage-report maintenance " +
+                    "The Automation account has no system-assigned managed identity, so the maintenance " +
                     "runbooks will not be able to connect to a database that has SQL authentication disabled.");
                 return;
             }

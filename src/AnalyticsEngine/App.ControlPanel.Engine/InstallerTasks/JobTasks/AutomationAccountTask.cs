@@ -20,6 +20,8 @@ namespace App.ControlPanel.Engine.InstallerTasks.Tasks
         public const string CONFIG_PARAM_NAME_SQL_SERVER = "SqlServer";
         public const string CONFIG_PARAM_NAME_SQL_DB = "SqlDatabase";
         public const string CONFIG_PARAM_NAME_WEEKS_TO_KEEP = "WeeksToKeep";
+        internal const string MaintenanceSchedule = "Weekly Sunday 11pm";
+        internal static string WorkerGroupName(string account) => $"{account}-vnet-workers";
 
         public const string CONFIG_PARAM_NAME_SQL_USERNAME = "sqlusername";
         public const string CONFIG_PARAM_NAME_SQL_PASSWORD = "sqlpassword";
@@ -150,7 +152,7 @@ namespace App.ControlPanel.Engine.InstallerTasks.Tasks
             {
                 Value = "52", // 1 year
                 IsEncrypted = false,
-                Description = "Number of weeks to keep data"
+                Description = "Weeks of compiled profiling data to keep in Weekly_Update (not database history retention)"
             };
 
             var variables = automationAccount.GetAutomationVariables();
@@ -189,7 +191,7 @@ namespace App.ControlPanel.Engine.InstallerTasks.Tasks
             var nextSunday11pm = NextSundayAt(23, DateTimeKind.Utc);
             var nextSunday1pmSchedule = new AutomationScheduleCreateOrUpdateContent("Weekly Sunday 1pm", nextSunday1pm, AutomationScheduleFrequency.Week) { Interval = BinaryData.FromString("1") };
             var nextSunday6pmSchedule = new AutomationScheduleCreateOrUpdateContent("Weekly Sunday 6pm", nextSunday6pm, AutomationScheduleFrequency.Week) { Interval = BinaryData.FromString("1") };
-            var nextSunday11pmSchedule = new AutomationScheduleCreateOrUpdateContent("Weekly Sunday 11pm", nextSunday11pm, AutomationScheduleFrequency.Week) { Interval = BinaryData.FromString("1") };
+            var nextSunday11pmSchedule = new AutomationScheduleCreateOrUpdateContent(MaintenanceSchedule, nextSunday11pm, AutomationScheduleFrequency.Week) { Interval = BinaryData.FromString("1") };
 
             var schedules = automationAccount.GetAutomationSchedules();
             await CreateScheduleIfMissingAsync(schedules, nextSunday1pmSchedule);

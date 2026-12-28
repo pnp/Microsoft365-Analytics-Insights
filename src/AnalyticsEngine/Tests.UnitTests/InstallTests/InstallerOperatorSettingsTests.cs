@@ -1,11 +1,13 @@
 using App.ControlPanel.Engine;
 using App.ControlPanel.Engine.Entities;
 using App.ControlPanel.Engine.InstallerTasks;
+using App.ControlPanel.Engine.InstallerTasks.JobTasks;
 using App.ControlPanel.Engine.Prerequisites;
 using Azure.Core;
 using Azure.Core.Pipeline;
 using Azure.ResourceManager;
 using Azure.ResourceManager.AppService;
+using Azure.ResourceManager.Automation;
 using Azure.ResourceManager.KeyVault;
 using Azure.ResourceManager.KeyVault.Models;
 using Azure.ResourceManager.Resources;
@@ -57,6 +59,64 @@ namespace Tests.UnitTests.InstallTests
         private const string WebAppPrincipal = "00000000-0000-0000-0000-000000000002";
         private const string SqlServer = Rg + "/providers/Microsoft.Sql/servers/contoso-sql";
         private const string Storage = Rg + "/providers/Microsoft.Storage/storageAccounts/contosoanalytics";
+
+        [DataTestMethod]
+        [DataRow(null, false, "activitylog", null, "create")]
+        [DataRow("contoso-workers", true, "activitylog", null, "create")]
+        [DataRow(null, true, "activitylog", null, "preserve")]
+        [DataRow(null, false, "Weekly", null, "preserve")]
+        [DataRow(null, true, "Weekly", null, "preserve")]
+        [DataRow("contoso-workers", true, "Weekly", null, "retarget")]
+        [DataRow("contoso-workers", true, "Weekly", "operator-workers", "preserve")]
+        public async Task MaintenanceSchedule_PreservesCustomWeeklyLinksAndNeverSendsPrivateSqlToTheSandbox(
+            string worker, bool privateOnly, string mode, string existingWorker, string expected)
+        {
+            using (var arm = new FakeArm())
+            {
+                const string account = Rg + "/providers/Microsoft.Automation/automationAccounts/contoso";
+                const string links = account + "/jobSchedules";
+                arm.Add(account, new JObject { ["name"] = "contoso", ["location"] = "westus", ["properties"] = new JObject() });
+                arm.Add(links + "/" + Guid.Empty, new JObject
+                {
+                    ["name"] = Guid.Empty.ToString(),
+                    ["properties"] = new JObject
+                    {
+                        ["jobScheduleId"] = Guid.Empty.ToString(),
+                        ["runbook"] = new JObject { ["name"] = "Database_Maintenance" },
+                        ["schedule"] = new JObject { ["name"] = "Operator schedule" },
+                        ["runOn"] = existingWorker,
+                        ["parameters"] = new JObject { ["MAINTENANCETYPE"] = mode, ["Verbose"] = "true" }
+                    }
+                });
+                var task = new ProfilingScriptDatabaseMaintenancePSRunbookUploadTask(TaskConfig.NoConfig,
+                    NullLogger.Instance, new AzureLocation("westus"), new Dictionary<string, string>(), worker, privateOnly);
+                var resource = arm.Group.GetAutomationAccounts().Get("contoso").Value;
+                await task.AfterPublishAsync(resource);
+                await task.AfterPublishAsync(resource);
+                if (expected == "preserve")
+                {
+                    Assert.AreEqual(0, arm.Mutations.Count);
+                    return;
+                }
+                var write = arm.Mutations.Single();
+                Assert.AreEqual("PUT", write.Method);
+                var properties = write.Body["properties"];
+                Assert.AreEqual("Database_Maintenance", (string)properties["runbook"]["name"]);
+                Assert.AreEqual(worker, (string)properties["runOn"]);
+                if (expected == "retarget")
+                {
+                    Assert.AreEqual(links + "/" + Guid.Empty, write.Path);
+                    Assert.AreEqual("Operator schedule", (string)properties["schedule"]["name"]);
+                    Assert.AreEqual(mode, (string)properties["parameters"]["MAINTENANCETYPE"]);
+                    Assert.AreEqual("true", (string)properties["parameters"]["Verbose"]);
+                }
+                else
+                {
+                    Assert.AreEqual("Weekly Sunday 11pm", (string)properties["schedule"]["name"]);
+                    Assert.AreEqual("weekly", (string)properties["parameters"]["MaintenanceType"]);
+                }
+            }
+        }
 
         // ---------------------------------------------------------------- TLS (R11-5)
 
@@ -2357,6 +2417,13 @@ namespace Tests.UnitTests.InstallTests
                     stored["properties"]["scope"] = path.Substring(0, path.IndexOf("/providers/Microsoft.Authorization/roleAssignments/", StringComparison.OrdinalIgnoreCase));
                 }
                 if (path.IndexOf("/providers/Microsoft.Web/serverfarms/", StringComparison.OrdinalIgnoreCase) > 0) stored["type"] = "Microsoft.Web/serverfarms";
+                if (path.IndexOf("/jobSchedules/", StringComparison.OrdinalIgnoreCase) > 0)
+                {
+                    stored["type"] = "Microsoft.Automation/automationAccounts/jobSchedules";
+                    stored["properties"]["jobScheduleId"] = stored["name"];
+                    Add(path, stored);
+                    return Json(HttpStatusCode.Created, stored);
+                }
                 Add(path, stored);
                 return Json(HttpStatusCode.OK, stored);
             }

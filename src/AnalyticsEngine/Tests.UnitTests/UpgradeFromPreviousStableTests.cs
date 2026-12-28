@@ -72,6 +72,9 @@ namespace Tests.UnitTests
                     var byHand = SignIn(manual);
                     UpgradeWithTheInstaller(byInstaller, account);
                     UpgradeWithTheManualScripts(byHand, account);
+                    foreach (var upgraded in new[] { installer, manual })
+                        Assert.AreEqual(false, upgraded.Scalar("SELECT cleanup_enabled FROM dbo.database_maintenance WHERE id = 1"),
+                            "Neither upgrade path may opt an existing database into history deletion.");
                     AssertSame(Schema(byInstaller), Schema(byHand), "The manual scripts and the installer build different schemas.");
                 }
                 finally

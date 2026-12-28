@@ -29,20 +29,19 @@ namespace Tests.UnitTests.InstallTests
         {
             var config = MinimalConfig();
             CollectionAssert.AreEquivalent(new[] { "Microsoft.Web", "Microsoft.Sql", "Microsoft.Storage",
-                "Microsoft.KeyVault", "Microsoft.Insights", "Microsoft.OperationalInsights", "Microsoft.Network" },
+                "Microsoft.KeyVault", "Microsoft.Insights", "Microsoft.OperationalInsights", "Microsoft.Network", "Microsoft.Automation" },
                 AzureResourceProviderPreflight.RequiredProviders(config).ToArray());
 
             var options = new Dictionary<string, Action<bool>>
             {
                 ["Microsoft.ServiceBus"] = enabled => config.ServiceBusEnabled = enabled,
-                ["Microsoft.CognitiveServices"] = enabled => config.CognitiveServicesEnabled = enabled,
-                ["Microsoft.Automation"] = enabled => config.SolutionConfig.ImportTaskSettings.GraphUsageReports = enabled
+                ["Microsoft.CognitiveServices"] = enabled => config.CognitiveServicesEnabled = enabled
             };
             foreach (var option in options)
             {
                 option.Value(true);
                 var required = AzureResourceProviderPreflight.RequiredProviders(config);
-                Assert.AreEqual(8, required.Count);
+                Assert.AreEqual(9, required.Count);
                 Assert.IsTrue(required.Contains(option.Key));
                 StringAssert.Contains(DeploymentPrerequisites.Build(config).Requirements
                     .Single(r => r.Id == "check-provider-registration").AdminAction, option.Key);
@@ -53,8 +52,8 @@ namespace Tests.UnitTests.InstallTests
             config.CognitiveServicesEnabled = true;
             Assert.AreEqual(1, AzureResourceProviderPreflight.RequiredProviders(config).Count(p => p == "Microsoft.CognitiveServices"));
             config.SolutionConfig.ImportTaskSettings.GraphCopilotUsageReports = true;
-            Assert.IsFalse(AzureResourceProviderPreflight.RequiredProviders(config).Contains("Microsoft.Automation"),
-                "Copilot usage reports do not provision an Automation account.");
+            Assert.IsTrue(AzureResourceProviderPreflight.RequiredProviders(config).Contains("Microsoft.Automation"),
+                "Weekly maintenance also runs on Copilot-only deployments.");
             config.SolutionConfig.ImportTaskSettings.Calls = true;
             Assert.IsTrue(AzureResourceProviderPreflight.RequiredProviders(config).Contains("Microsoft.ServiceBus"),
                 "Calls require Service Bus even when the configuration still needs its provisioning toggle enabled.");
@@ -120,7 +119,7 @@ namespace Tests.UnitTests.InstallTests
                 StringAssert.Contains(fixture.Logger.Messages.Single(m => m.Item1 == LogLevel.Error
                     && m.Item2.Contains("'Microsoft.Network'")).Item2,
                     "az provider register --namespace Microsoft.Network --subscription " + Guid.Empty);
-                Assert.AreEqual(7, fixture.Handler.Providers.Count,
+                Assert.AreEqual(8, fixture.Handler.Providers.Count,
                     "Every missing provider must be reported in one pass, without starting backend resource calls.");
             }
         }

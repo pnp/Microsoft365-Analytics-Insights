@@ -822,17 +822,20 @@ namespace App.ControlPanel.Engine.Prerequisites
                     "Inference using the runtime service principal when no API key is configured.",
                     "The installer assigns this role on the OpenAI resource only. No resource-management role is needed for inference.");
             }
-            if (settings.GraphUsageReports)
-            {
-                b.Resource("automation", "Azure Automation account + maintenance runbooks", "Current usage-report deployment path",
-                    "Provisioned when Microsoft 365 usage reports are selected; not for Copilot-only usage reports. Requires Microsoft.Automation provider.");
-                if (config.SqlAuthMode == SqlServerAuthMode.EntraId)
-                    b.Add("automation-sql", PrerequisiteCategory.RuntimeAccess, "db_owner (maintenance runbooks)",
-                        "Automation account managed identity - SQL contained user", "Analytics database only",
-                        "The current maintenance runbooks run index maintenance and schema/profiling work.",
-                        "Approve this separate identity explicitly; it is not the runtime Microsoft 365 app. The App Service identity's narrower SQL roles do not cover the maintenance tasks.", ProjectReference,
-                        owners: new[] { PrerequisiteOwner.Installer, PrerequisiteOwner.DatabaseOwner });
-            }
+            b.Resource("automation", "Azure Automation account + weekly database maintenance", "All deployments, including those without usage reports",
+                "Register Microsoft.Automation and allow runbook, schedule and job schedule management. Verify Database_Maintenance (weekly, Sunday 23:00 UTC by default) can reach SQL. Review history retention in Administration: 365 days on a new database, opt-in on upgrades. Restrict runbook editing and credential access.");
+            if (config.SqlAuthMode == SqlServerAuthMode.EntraId)
+                b.Add("automation-sql", PrerequisiteCategory.RuntimeAccess, "db_owner (maintenance runbooks)",
+                    "Automation account managed identity - SQL contained user", "Analytics database only",
+                    "Deletes expired history when enabled, maintains indexes and statistics, and runs optional profiling work.",
+                    "Approve this separate identity explicitly; it is not the runtime Microsoft 365 app. The App Service identity's narrower SQL roles do not cover the maintenance tasks.", ProjectReference,
+                    owners: new[] { PrerequisiteOwner.Installer, PrerequisiteOwner.DatabaseOwner });
+            else
+                b.Add("automation-sql", PrerequisiteCategory.RuntimeAccess, "SQLCredential (maintenance runbooks)",
+                    "Automation account SQL credential", "Analytics database",
+                    "The installer stores the SQL administrator credential for database maintenance.",
+                    "Restrict account and runbook access, rotate the credential with the SQL login and prefer managed identity where possible.", ProjectReference,
+                    owners: new[] { PrerequisiteOwner.Installer, PrerequisiteOwner.DatabaseOwner });
             if (config.HealthMonitoring?.Enabled == true)
                 b.Resource("health", "Azure Monitor alert rules and action group", "Selected health monitoring",
                     "Selected in Hosting & services. Up to seven billable default alert rules plus an action group; approve notification routing out of band. Disabling alerts does not remove basic telemetry.");
@@ -853,8 +856,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                 b.Check("private-reachability", new[] { PrerequisiteOwner.NetworkOwner }, "Private-network reachability review", "Network administrator", "Installer host, App Service and Automation",
                     "Private endpoints require working DNS and a connected deployment host. Public-network settings do not automatically privatise Application Insights or Log Analytics.",
                     "Provide VPN/peering or an in-network installer host, configure App Service integration, and review Azure Monitor Private Link Scope separately if required. Public Graph callbacks/browser tracking still need an approved reachable route; do not assume private-only hosting works for Calls or page tracking.", ProjectReference);
-                if (settings.GraphUsageReports && (!config.NetworkConfig.AllowPublicAccess
-                    || !string.IsNullOrWhiteSpace(config.NetworkConfig.HybridWorkerVmResourceId)))
+                if (!config.NetworkConfig.AllowPublicAccess || !string.IsNullOrWhiteSpace(config.NetworkConfig.HybridWorkerVmResourceId))
                     b.Resource("hybrid-worker", "Connected Windows Hybrid Runbook Worker VM", "Automation with private data services",
                         string.IsNullOrWhiteSpace(config.NetworkConfig.HybridWorkerVmResourceId)
                             ? "No worker selected. For private-only data services, supply an existing connected VM; the installer registers the worker but does not create that VM."
@@ -995,7 +997,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                 if (config.ServiceBusEnabled || settings.Calls) zones.Add("privatelink.servicebus.windows.net");
                 if (config.CognitiveServicesEnabled) zones.Add("privatelink.cognitiveservices.azure.com");
                 if (config.FoundryPromptEnabled) zones.Add("privatelink.openai.azure.com");
-                if (settings.GraphUsageReports) zones.Add("privatelink.azure-automation.net");
+                zones.Add("privatelink.azure-automation.net");
                 b.Check("private-dns-routing", new[] { PrerequisiteOwner.NetworkOwner }, "Private DNS and routing acceptance checks", "Network / DNS owner",
                     "Installer host, App Service integration subnet and any Hybrid Worker",
                     "Private endpoint records must be visible from each execution network. A private endpoint in Azure is not proof that the installer or web app can use it.",
@@ -1091,6 +1093,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                 + (entra ? "On a Microsoft Entra deployment, a schema-only upgrade also leaves the App Service identity out of conversation_content_service: see that row."
                     : "With the legacy SQL login, the App Service connects as the database's dbo, which the procedures accept, so no role change is needed; if you replaced that connection with a less privileged login, add its database user to conversation_content_service.")
                 + " The 64-bit interaction ID upgrade checks that the deployment account can run the protected column and foreign key changes as dbo. If it cannot, have a DBA run the matching manual script as dbo. Keep the conversation_content schema DENY and any upgrade write guards in place."
+                + " Then apply 202612281500001_DatabaseMaintenance.manual.sql after 202612221200001_WidenCopilotInteractionIds.manual.sql. It adds the policy and protected cleanup procedure, without enabling deletion on upgrades."
                 + " Never grant CONTROL or db_owner to the App Service identity for this.",
                 "https://learn.microsoft.com/sql/t-sql/statements/grant-database-permissions-transact-sql",
                 "DBA, or the deployment owner whose identity applies it. A deployment applies it with the database owner access described in the \"Database owner for schema/configuration tasks\" row; the installer grants CONTROL to no one.",

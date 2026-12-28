@@ -170,7 +170,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
             {
                 _sqlServerFirewallConfigTask = new SqlServerFirewallConfigTask(TaskConfig.GetConfigForName(FIREWALL_RULE_NAME), logger, Location, config.KeyVaultName,
                     config.AppServiceWebAppName, () => !_sqlServerTask.ServerAlreadyExisted,
-                    deploysMaintenanceRunbooks: config.SolutionConfig.ImportTaskSettings.GraphUsageReports);
+                    deploysMaintenanceRunbooks: true);
                 this.AddTask(_sqlServerTask, _sqlServerFirewallConfigTask, _sqlDatabaseTask);
             }
             else
@@ -305,7 +305,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 this.AddTask(_foundryPromptInstallTask);
             }
 
-            if (config.SolutionConfig.ImportTaskSettings.GraphUsageReports)
+            // Weekly database maintenance is independent of the optional usage-report imports.
+            if (!string.IsNullOrWhiteSpace(config.AutomationAccountName))
             {
                 // Deploy Automation account. Later, post PaaS install, we will deploy the runbooks
                 var automationAccountConfig = TaskConfig.GetConfigForName(config.AutomationAccountName)
@@ -325,7 +326,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 // create a hybrid worker group so runbooks can run inside the VNet
                 if (vnetEnabled && !string.IsNullOrWhiteSpace(config.NetworkConfig?.HybridWorkerVmResourceId))
                 {
-                    _hybridWorkerGroupName = $"{config.AutomationAccountName}-vnet-workers";
+                    _hybridWorkerGroupName = AutomationAccountTask.WorkerGroupName(config.AutomationAccountName);
                     var hwgConfig = TaskConfig.GetConfigForName(_hybridWorkerGroupName)
                         .AddSetting(HybridWorkerGroupTask.CONFIG_KEY_AUTOMATION_ACCOUNT_NAME, config.AutomationAccountName)
                         .AddSetting(HybridWorkerGroupTask.CONFIG_KEY_VM_RESOURCE_ID, config.NetworkConfig.HybridWorkerVmResourceId);
@@ -339,7 +340,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
                     // a hybrid worker running inside the VNet. The Automation account is still created so
                     // the customer can complete the configuration later.
                     logger.LogWarning("VNet is enabled with public network access disabled, but no Hybrid Runbook Worker VM was specified. " +
-                        "Automation runbooks (Graph usage reports) will NOT be able to run because the Automation account cannot reach SQL/Storage/Key Vault via private endpoints from the Azure-hosted sandbox. " +
+                        "Database maintenance will NOT be scheduled because the Azure-hosted sandbox cannot reach private endpoints. " +
                         "To enable runbooks: 1) Create a Windows VM connected to the VNet '" + (config.NetworkConfig?.VNetName ?? "<vnet>") + "' (any subnet that can reach the private endpoints), " +
                         "2) Re-run this installer, 3) On the Networking page set the Hybrid Worker VM Resource ID to that VM, and the installer will register it as a Hybrid Runbook Worker and install the required extension.");
                 }
@@ -430,7 +431,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 }
 
                 // Automation Account
-                if (config.SolutionConfig.ImportTaskSettings.GraphUsageReports && !string.IsNullOrWhiteSpace(config.AutomationAccountName))
+                if (!string.IsNullOrWhiteSpace(config.AutomationAccountName))
                 {
                     var automationPeName = peNames.GetNameOrDefault(peNames.AutomationAccount, $"pe-{config.AutomationAccountName}-automation");
                     AddPrivateEndpointTask(automationPeName, $"/subscriptions/{subId}/resourceGroups/{rgName}/providers/Microsoft.Automation/automationAccounts/{config.AutomationAccountName}",
@@ -667,8 +668,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
         /// The Automation account is provisioned before the SQL server's real capabilities are known, so it
         /// is told what the operator asked for. When Entra ID was selected but detection fell back to a SQL
         /// login - an install pointed at an existing SQL-authentication server, which is never reconfigured -
-        /// the credential the runbooks need was skipped. Put it back rather than leaving Graph usage-report
-        /// automation silently broken. See issue #117.
+        /// the credential the runbooks need was skipped. Put it back rather than leaving weekly maintenance
+        /// silently broken. See issue #117.
         /// </remarks>
         async Task RepairAutomationSqlCredentialIfNeeded()
         {
@@ -692,7 +693,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 Logger.LogWarning(
                     "This install fell back to SQL Server authentication, but no SQL administrator username/password is " +
                     $"configured, so the Automation account's '{AutomationAccountTask.CRED_SQL_NAME}' credential could not be " +
-                    "created. The Graph usage-report maintenance runbooks will not be able to connect to the database.");
+                    "created. The maintenance runbooks will not be able to connect to the database.");
                 return;
             }
 
@@ -737,8 +738,6 @@ namespace App.ControlPanel.Engine.InstallerTasks
         /// The Automation account, or null when this install did not create one.
         /// </summary>
         /// <remarks>
-        /// The Automation account task is only registered when the Graph usage-reports import is enabled,
-        /// and that setting defaults to off - so on most installs there is no task to read a result from.
         /// Every consumer already treats null as "no Automation account" (RunPostCreatePaaSTasks skips the
         /// contained-user grant, and AppServiceContentInstallJob skips the runbook install), so this returns
         /// null to match, exactly as CognitiveServicesInfo / SBQueueWithConnectionString / VNet do.

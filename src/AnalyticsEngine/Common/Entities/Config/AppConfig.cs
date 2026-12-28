@@ -175,7 +175,7 @@ namespace Common.Entities.Config
                 ? maxSummaryFetchConcurrency
                 : 8;
 
-            // Import "aggressiveness" preset (High | Balanced | Gentle, default High). It provides
+            // Import "aggressiveness" preset (High | Balanced | Gentle, default Balanced). It provides
             // the default values for the burst/cadence knobs below so an admin can ease up CPU usage
             // with a single setting. Any explicit per-knob AppSetting still overrides the preset.
             this.ImportAggressiveness = ParseAggressiveness(ConfigurationManager.AppSettings.Get("ImportAggressiveness"));
@@ -330,18 +330,16 @@ namespace Common.Entities.Config
 
         /// <summary>
         /// Parses the <c>ImportAggressiveness</c> AppSetting, defaulting to
-        /// <see cref="ImportAggressivenessLevel.High"/> when missing or invalid.
-        ///
-        /// High is the default deliberately: it reproduces the legacy (pre-throttling) behaviour exactly,
-        /// so upgrading does not silently slow anyone's import down. Easing CPU is opt-in.
+        /// <see cref="ImportAggressivenessLevel.Balanced"/> when missing or invalid.
         /// </summary>
         private static ImportAggressivenessLevel ParseAggressiveness(string raw)
         {
-            if (!string.IsNullOrWhiteSpace(raw) && Enum.TryParse<ImportAggressivenessLevel>(raw.Trim(), ignoreCase: true, out var level))
+            if (!string.IsNullOrWhiteSpace(raw) && Enum.TryParse<ImportAggressivenessLevel>(raw.Trim(), ignoreCase: true, out var level)
+                && Enum.IsDefined(typeof(ImportAggressivenessLevel), level))
             {
                 return level;
             }
-            return ImportAggressivenessLevel.High;
+            return ImportAggressivenessLevel.Balanced;
         }
 
         /// <summary>
@@ -619,18 +617,17 @@ namespace Common.Entities.Config
 
         /// <summary>
         /// Import "aggressiveness" preset that supplies the default burst/cadence knobs below.
-        /// Default <see cref="ImportAggressivenessLevel.High"/>, which reproduces the legacy
-        /// (pre-throttling) behaviour so an upgrade changes nothing until an admin opts in. Set via the
+        /// Default <see cref="ImportAggressivenessLevel.Balanced"/>. Set via the
         /// <c>ImportAggressiveness</c> AppSetting (High | Balanced | Gentle).
         /// </summary>
-        public ImportAggressivenessLevel ImportAggressiveness { get; set; } = ImportAggressivenessLevel.High;
+        public ImportAggressivenessLevel ImportAggressiveness { get; set; } = ImportAggressivenessLevel.Balanced;
 
         /// <summary>
         /// Maximum simultaneous threads used to full-load audit reports from the Office 365 Management
         /// Activity API. Lower values reduce peak CPU. Preset-derived (High=20, Balanced=8, Gentle=3)
         /// unless the <c>MaxAuditReportLoadConcurrency</c> AppSetting is set &amp; &gt; 0.
         /// </summary>
-        public int MaxAuditReportLoadConcurrency { get; set; } = 20;
+        public int MaxAuditReportLoadConcurrency { get; set; } = 8;
 
         /// <summary>
         /// Maximum simultaneous threads <see cref="DataUtils.Sql.Inserts.InsertBatch{T}"/> uses to commit
@@ -641,7 +638,7 @@ namespace Common.Entities.Config
         /// AppSetting is set &amp; &gt; 0. Applied at WebJob startup via
         /// <c>InsertBatchConcurrency.MaxConcurrentThreads</c>.
         /// </summary>
-        public int MaxSqlCommitConcurrency { get; set; } = 20;
+        public int MaxSqlCommitConcurrency { get; set; } = 8;
 
         /// <summary>
         /// Longest wait, in seconds, for one attempt of an importer HTTP call to begin answering. Default 600, unless the
@@ -667,7 +664,7 @@ namespace Common.Entities.Config
         /// Preset-derived (High=0 i.e. every cycle/legacy, Balanced/Gentle=24) unless the
         /// <c>GraphMetadataImportIntervalHours</c> AppSetting is set &gt;= 0. 0 disables the gate.
         /// </summary>
-        public int GraphMetadataImportIntervalHours { get; set; } = 0;
+        public int GraphMetadataImportIntervalHours { get; set; } = 24;
 
         /// <summary>
         /// Minimum hours between Teams crawls (channel messages/reactions, etc). Separate from
@@ -675,7 +672,7 @@ namespace Common.Entities.Config
         /// incrementally. Preset-derived (High=0, Balanced/Gentle=24) unless the
         /// <c>GraphTeamsImportIntervalHours</c> AppSetting is set &gt;= 0. 0 disables the gate.
         /// </summary>
-        public int GraphTeamsImportIntervalHours { get; set; } = 0;
+        public int GraphTeamsImportIntervalHours { get; set; } = 24;
 
         /// <summary>
         /// Default hours between Copilot usage-report imports. The source data only refreshes roughly every
@@ -959,10 +956,10 @@ namespace Common.Entities.Config
     /// </summary>
     public enum ImportAggressivenessLevel
     {
-        /// <summary>Default. Fastest, highest peak CPU. Full legacy behaviour: 20 audit-load threads, 20 SQL-commit threads, 10-min pause, and the non-fresh Graph imports run every cycle (interval 0). Chosen as the default so upgrading never slows an existing deployment down.</summary>
+        /// <summary>Fastest, highest peak CPU. Full legacy behaviour: 20 audit-load threads, 20 SQL-commit threads, 10-min pause, and the non-fresh Graph imports run every cycle (interval 0).</summary>
         High,
 
-        /// <summary>Modestly eased: 8 audit-load threads, 8 SQL-commit threads, 10-min pause, non-fresh Graph imports daily-gated (24h).</summary>
+        /// <summary>Default. Modestly eased: 8 audit-load threads, 8 SQL-commit threads, 10-min pause, non-fresh Graph imports daily-gated (24h).</summary>
         Balanced,
 
         /// <summary>Lowest CPU: 3 audit-load threads, 20-min pause, non-fresh Graph imports daily-gated (24h).</summary>

@@ -69,8 +69,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 logger.LogInformation("Skipping install of solution packages");
             }
 
-            // Deploy profiling PS?
-            if (!downloadReleaseOnly && config.SolutionConfig.ImportTaskSettings.GraphUsageReports && config.TasksConfig.InstallLatestSolutionContent)
+            // Deploy database maintenance and any selected profiling scripts.
+            if (!downloadReleaseOnly && config.TasksConfig.InstallLatestSolutionContent)
             {
                 // Add to install tasks
                 if (automationAccount != null)

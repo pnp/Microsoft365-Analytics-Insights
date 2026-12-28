@@ -65,7 +65,7 @@ export const userOrgs = {
   'userOrgs.entraCard.body':
     'These are read during the normal user import, so values appear after the next import cycle. Any change to which Entra attributes are in use - adding or deleting a type, enabling or disabling one, pointing one at a different attribute, or switching one to CSV - makes the next cycle re-read every user once so the new set is populated for people who have not otherwise changed. That one cycle takes longer than usual, and on a large tenant noticeably so.',
   'userOrgs.entraCard.lastRefreshed':
-    'Last refreshed shows when a user import last read the attribute and applied its values. That happens every importer cycle by default, and about once a day when ImportAggressiveness is set to Balanced or Gentle; a type saved while an import is already running waits for the next one. If every Entra type stops moving at once, Microsoft Graph is probably rejecting one of the attributes - the user import then carries on without any of them. Test each type to find the one at fault, or check the importer log.',
+    'Last refreshed shows when a user import last read the attribute and applied its values. That happens about once a day by default, or every importer cycle when ImportAggressiveness is set to High; a type saved while an import is already running waits for the next one. If every Entra type stops moving at once, Microsoft Graph is probably rejecting one of the attributes - the user import then carries on without any of them. Test each type to find the one at fault, or check the importer log.',
 
   // CSV import card
   'userOrgs.import.cardTitle': 'Import {name} from a file',

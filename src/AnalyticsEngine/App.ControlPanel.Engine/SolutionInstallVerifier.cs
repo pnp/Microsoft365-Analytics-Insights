@@ -120,6 +120,9 @@ namespace App.ControlPanel.Engine
 
             // Firewall tests
             await VerifySqlConnectivity(testRg);
+            if (Config.NetworkConfig?.Enabled == true && !Config.NetworkConfig.AllowPublicAccess
+                && string.IsNullOrWhiteSpace(Config.NetworkConfig.HybridWorkerVmResourceId))
+                _logger.LogWarning("Weekly database maintenance cannot be scheduled for private SQL without a connected Hybrid Runbook Worker. Select the worker VM on Networking.");
 
             var activityAccountErrs = Config.RuntimeAccountOffice365.GetValidationErrors();
             if (activityAccountErrs.Count > 0)

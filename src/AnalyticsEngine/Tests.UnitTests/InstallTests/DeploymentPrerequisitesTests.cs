@@ -322,6 +322,8 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(0, initial.Workloads.Count);
             Assert.IsFalse(initial.Requirements.Any(r => r.Category == PrerequisiteCategory.ApplicationPermissions));
             Assert.IsFalse(initial.Requirements.Any(r => r.Id == "resource-service-bus"));
+            StringAssert.Contains(initial.Requirements.Single(r => r.Id == "resource-automation").AdminAction, "opt-in on upgrades");
+            Assert.IsTrue(initial.Requirements.Any(r => r.Id == "automation-sql"));
             config.ServiceBusEnabled = true;
             config.CognitiveServicesEnabled = true;
             config.FoundryPromptEnabled = true;
@@ -395,8 +397,8 @@ namespace Tests.UnitTests.InstallTests
             StringAssert.Contains(providers, "Microsoft.Web");
             StringAssert.Contains(providers, "Microsoft.Network");
             StringAssert.Contains(providers, "even when VNet deployment is disabled");
-            Assert.IsFalse(providers.Contains("Microsoft.ServiceBus")
-                || providers.Contains("Microsoft.CognitiveServices") || providers.Contains("Microsoft.Automation"));
+            StringAssert.Contains(providers, "Microsoft.Automation");
+            Assert.IsFalse(providers.Contains("Microsoft.ServiceBus") || providers.Contains("Microsoft.CognitiveServices"));
             var apis = report.Requirements.Single(r => r.Id == "check-runtime-api-network").AdminAction;
             Assert.IsFalse(apis.Contains("manage.office.com") || apis.Contains("api.powerplatform.com"));
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "check-sql-network").Scope, "TCP 1433");
@@ -822,6 +824,8 @@ namespace Tests.UnitTests.InstallTests
                 StringAssert.Contains(upgrade.AdminAction, "Pause portal reads and the Office 365 importer WebJob");
                 StringAssert.Contains(upgrade.AdminAction,
                     "202612190940001_CheckpointCopilotTurnRepair.manual.sql before 202612221200001_WidenCopilotInteractionIds.manual.sql");
+                StringAssert.Contains(upgrade.AdminAction,
+                    "202612281500001_DatabaseMaintenance.manual.sql after 202612221200001_WidenCopilotInteractionIds.manual.sql");
                 StringAssert.Contains(upgrade.AdminAction, "202612221200001_WidenCopilotInteractionIds does rebuild them: plan a maintenance window",
                     "It is the one script in the chain that takes longer the more interactions there are.");
                 StringAssert.Contains(upgrade.AdminAction, "have a DBA run the matching manual script as dbo");

@@ -71,7 +71,7 @@ namespace App.ControlPanel.Frames.InstallWizard
             ServicePageLayout.AddFields(vault, "Vault name:", txtKeyVaultName);
             ServicePageLayout.AddRow(vault, lblKVName);
             var automation = ServicePageLayout.AddService(layout, "automationService", "Automation account",
-                "Runs scheduled Graph usage-report maintenance runbooks against the analytics database.",
+                resources.GetString("Automation.Maintenance"),
                 global::App.ControlPanel.Properties.Resources.automation);
             ServicePageLayout.AddFields(automation, "Account name:", txtAutomationAccountName);
             this.txtAppServiceWebAppName.TextChanged += this.txtAppServiceWebAppName_TextChanged;

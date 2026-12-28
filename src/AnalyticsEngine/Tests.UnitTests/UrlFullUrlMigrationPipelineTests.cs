@@ -136,7 +136,8 @@ namespace Tests.UnitTests
         // MatchRenderedConversationWords alters list_threads without changing that snapshot.
         // CheckpointCopilotTurnRepair adds an unmapped repair checkpoint table and reuses that snapshot.
         // WidenCopilotInteractionIds makes the Copilot interaction ID a bigint, with a new EF snapshot.
-        private const string LatestId = "202612221200001_WidenCopilotInteractionIds";
+        // DatabaseMaintenance adds a policy row without changing the EF model.
+        private const string LatestId = "202612281500001_DatabaseMaintenance";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).

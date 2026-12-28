@@ -434,6 +434,7 @@
     <Compile Include="Controllers\CopilotCostHealthAPIController.cs" />
     <Compile Include="Controllers\CopilotInvestmentAPIController.cs" />
     <Compile Include="Controllers\CopilotInvestmentSettingsAPIController.cs" />
+    <Compile Include="Controllers\DatabaseMaintenanceAPIController.cs" />
     <Compile Include="Controllers\CopilotSpendAPIController.cs" />
     <Compile Include="Models\CopilotInvestment\CopilotInvestmentService.cs" />
     <Compile Include="Models\CopilotSpend\CopilotSpendService.cs" />

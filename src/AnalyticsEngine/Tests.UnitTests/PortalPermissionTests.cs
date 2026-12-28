@@ -124,6 +124,8 @@ namespace Tests.UnitTests
             ["CopilotInvestmentAPIController.ExportWorkbook"] = Any,   // trims the people sheet, and withholds what the summary does
             ["CopilotInvestmentSettingsAPIController.Get"] = Admin,    // the history names who changed what
             ["CopilotInvestmentSettingsAPIController.Save"] = Admin,
+            ["DatabaseMaintenanceAPIController.Get"] = Admin,
+            ["DatabaseMaintenanceAPIController.Save"] = Admin,
 
             ["CopilotSpendAPIController.Summary"] = Any,               // trims the people; a user filter or manager grouping needs See PII
             ["CopilotSpendAPIController.Trend"] = Any,                 // balance totals only, a reading of fewer than 5 people withheld; a user filter needs See PII

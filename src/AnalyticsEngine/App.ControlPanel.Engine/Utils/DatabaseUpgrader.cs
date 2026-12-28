@@ -139,14 +139,18 @@ namespace App.ControlPanel.Engine
                         turn.Take();
                         return migrator.GetPendingMigrations().FirstOrDefault();
                     }
-                    // Never from a list made earlier: EF takes a database that is already past the migration it is given back to it.
+                    // A 4060 can mean either a missing catalog or denied access. Only enable cleanup
+                    // when this installation actually applies the original schema, never on an upgrade.
+                    var freshInstall = false;
                     string applied = null;
                     var connectionsLost = 0;
+                    // Never from a list made earlier: EF takes a database that is already past the migration it is given back to it.
                     for (var next = NextPending(); next != null; next = NextPending())
                     {
                         if (next == applied) throw new UnexpectedInstallException($"The database does not record {next} as applied, although it has just been applied.");
                         if (RunMigrationStep(next, () => migrator.Update(next), log, retryLostConnection: connectionsLost < 3))
                         {
+                            if (next == "201803011136562_v1") freshInstall = true;
                             applied = next;
                             connectionsLost = 0;
                         }
@@ -161,6 +165,8 @@ namespace App.ControlPanel.Engine
                     VerifySchema(migrationConnection, log, before: false);
                     log?.Invoke($"--Initializing context...");
                     context.Database.Initialize(true);
+                    if (freshInstall)
+                        context.Database.ExecuteSqlCommand("UPDATE dbo.database_maintenance SET cleanup_enabled = 1 WHERE id = 1 AND revision = 0;");
 
                     // If we're here, the DB schema is up to date. Read something just to be sure.
                     log?.Invoke($"--Reading config table...");

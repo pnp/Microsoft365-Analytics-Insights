@@ -166,6 +166,13 @@
     </EmbeddedResource>
     <None Include="Migrations\202612221200001_WidenCopilotInteractionIds.manual.sql" />
     <None Include="Migrations\202612221200001_WidenCopilotInteractionIds.sizing.sql" />
+    <Compile Update="Migrations\202612281500001_DatabaseMaintenance.Designer.cs">
+      <DependentUpon>202612281500001_DatabaseMaintenance.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612281500001_DatabaseMaintenance.resx">
+      <DependentUpon>202612281500001_DatabaseMaintenance.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612281500001_DatabaseMaintenance.manual.sql" />
     <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
       <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
     </Compile>

@@ -32,6 +32,7 @@ import { EN_CATALOG, useT, useTNode, type TFunction } from '../i18n';
 import { buildLabelText } from '../product';
 import { enabledImportLabelText } from './InsightsOverviewPage';
 import CallDeadLettersCard from '../components/callDeadLetters/CallDeadLettersCard';
+import DatabaseMaintenanceCard from '../components/DatabaseMaintenanceCard';
 
 const useStyles = makeStyles({
   cards: {
@@ -411,6 +412,7 @@ export default function ServiceConfigurationPage() {
 
       <div className={styles.cards}>
         <UpdateCheckCard styles={styles} />
+        <DatabaseMaintenanceCard />
 
         <Card>
           <CardHeader header={<Subtitle2>{t('admin.serviceConfiguration.azureResources.title')}</Subtitle2>} />

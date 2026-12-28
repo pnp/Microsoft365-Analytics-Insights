@@ -1,5 +1,5 @@
 ## AutomationPS
-The Azure Automation runbooks that run the SQL `profiling` aggregation (see `App.ControlPanel.Engine/SqlExtentions/PROFILING.md`).
+The Azure Automation runbooks for weekly SQL maintenance and optional `profiling` aggregation (see `App.ControlPanel.Engine/SqlExtentions/PROFILING.md`).
 
 The release build copies this folder into Office365ActivityImporter.zip, next to the compiled webjob: the *Copy automation scripts* step of `.github/workflows/build-packages.yml`, which `ci.yml` and `pr.yml` both use. Nothing is added by hand.
 
@@ -11,4 +11,4 @@ So the zip contains:
 * AutomationPS\ProfilingJobs\Database_Maintenance.ps1
 * AutomationPS\ProfilingJobs\Weekly.ps1
 
-The installer unzips the package, finds the three scripts there (`ProfilingScriptsLocateTask`) and uploads them to the Automation account as runbooks (`RunbookUploadTask`).
+The installer unzips the package and finds the three scripts (`ProfilingScriptsLocateTask`). It publishes `Database_Maintenance` and links it to a weekly schedule. The `weekly` mode applies the database history policy from portal Administration before maintaining indexes and statistics. Only deployments with Microsoft 365 usage reports selected also publish the two profiling runbooks.
