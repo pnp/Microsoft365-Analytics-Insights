@@ -88,10 +88,19 @@ namespace App.ControlPanel.Engine.InstallerTasks.JobTasks
             var jobs = account.GetAutomationJobSchedules();
             var hasWeeklyLink = false;
             var defaultInUse = false;
-            foreach (var job in jobs.GetAll(cancellationToken: CancellationToken))
+            // List can return null parameters. Read each matching link before deciding to add or replace one.
+            var candidates = jobs.GetAll(cancellationToken: CancellationToken)
+                .Where(job => string.Equals(job.Data.RunbookName, RunbookName, StringComparison.OrdinalIgnoreCase)).ToList();
+            foreach (var job in candidates)
             {
-                var link = job.Data;
+                var current = (await job.GetAsync(CancellationToken)).Value;
+                var link = current.Data;
                 if (!string.Equals(link.RunbookName, RunbookName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!link.Parameters.Any(p => string.Equals(p.Key, "MaintenanceType", StringComparison.OrdinalIgnoreCase)))
+                {
+                    _logger.LogWarning($"Cannot determine MaintenanceType on '{link.ScheduleName}'. Check the link in Automation; no duplicate schedule was added.");
+                    return;
+                }
                 if (link.Parameters.Any(p => string.Equals(p.Key, "MaintenanceType", StringComparison.OrdinalIgnoreCase)
                     && string.Equals(p.Value, "weekly", StringComparison.OrdinalIgnoreCase)))
                 {
@@ -102,20 +111,7 @@ namespace App.ControlPanel.Engine.InstallerTasks.JobTasks
                         continue;
                     }
 
-                    // A sandbox link cannot reach private SQL. Keep the same schedule, ID and parameters;
-                    // never unlink an operator's job if the service refuses the change.
-                    if (!link.JobScheduleId.HasValue)
-                    {
-                        _logger.LogWarning($"Missing job schedule ID. Set Run on for '{link.ScheduleName}' to '{_worker}' in Automation.");
-                        continue;
-                    }
-                    var updated = new AutomationJobScheduleCreateOrUpdateContent(
-                        new ScheduleAssociationProperty { Name = link.ScheduleName },
-                        new RunbookAssociationProperty { Name = link.RunbookName }) { RunOn = _worker };
-                    foreach (var parameter in link.Parameters) updated.Parameters.Add(parameter);
-                    var result = await jobs.CreateOrUpdateAsync(WaitUntil.Completed, link.JobScheduleId.Value, updated, cancellationToken: CancellationToken);
-                    if (!string.Equals(result.Value.Data.RunOn, _worker, StringComparison.OrdinalIgnoreCase))
-                        _logger.LogWarning($"Verify Run on for '{link.ScheduleName}' in Automation. Private SQL requires Hybrid Worker group '{_worker}'.");
+                    await MoveSandboxLinkAsync(jobs, current);
                 }
                 else if (string.Equals(link.ScheduleName, AutomationAccountTask.MaintenanceSchedule, StringComparison.OrdinalIgnoreCase))
                     defaultInUse = true;
@@ -133,6 +129,44 @@ namespace App.ControlPanel.Engine.InstallerTasks.JobTasks
             content.Parameters.Add("MaintenanceType", "weekly");
             await jobs.CreateOrUpdateAsync(WaitUntil.Completed, Guid.NewGuid(), content, cancellationToken: CancellationToken);
             _logger.LogInformation($"Linked {RunbookName} to '{AutomationAccountTask.MaintenanceSchedule}' for weekly maintenance.");
+        }
+
+        async Task MoveSandboxLinkAsync(AutomationJobScheduleCollection jobs, AutomationJobScheduleResource current)
+        {
+            var link = current.Data;
+            if (!link.JobScheduleId.HasValue || string.IsNullOrWhiteSpace(link.ScheduleName))
+            {
+                _logger.LogWarning($"Incomplete job schedule details. Relink '{link.ScheduleName}' to '{_worker}' in Automation.");
+                return;
+            }
+
+            var content = new AutomationJobScheduleCreateOrUpdateContent(
+                new ScheduleAssociationProperty { Name = link.ScheduleName },
+                new RunbookAssociationProperty { Name = link.RunbookName }) { RunOn = _worker };
+            foreach (var parameter in link.Parameters) content.Parameters.Add(parameter);
+
+            // ARM supports create and delete, not changing RunOn. Replace only the association, never
+            // the schedule. Once unlinked, finish or restore it even if the installer is cancelled.
+            CancellationToken.ThrowIfCancellationRequested();
+            await current.DeleteAsync(WaitUntil.Completed);
+            try
+            {
+                await jobs.CreateOrUpdateAsync(WaitUntil.Completed, Guid.NewGuid(), content);
+            }
+            catch
+            {
+                content.RunOn = link.RunOn;
+                try
+                {
+                    await jobs.CreateOrUpdateAsync(WaitUntil.Completed, link.JobScheduleId.Value, content);
+                }
+                catch (Exception restoreError)
+                {
+                    _logger.LogError($"Could not restore '{link.ScheduleName}' ({restoreError.GetType().Name}). Check Automation and relink {RunbookName} with MaintenanceType=weekly to '{_worker}'.");
+                    throw new UnexpectedInstallException("Weekly maintenance link needs manual verification.");
+                }
+                throw;
+            }
         }
     }
 

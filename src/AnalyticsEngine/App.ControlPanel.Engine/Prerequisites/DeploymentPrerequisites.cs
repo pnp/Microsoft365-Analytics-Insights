@@ -418,6 +418,10 @@ namespace App.ControlPanel.Engine.Prerequisites
     /// </summary>
     public static class DeploymentPrerequisites
     {
+        internal const string HybridWorkerRuntime =
+            "On each Windows worker, install PowerShell 7.2, set the system variable powershell_7_2_path to pwsh.exe's full path and restart the worker. " +
+            "Verify extension version 1.1.11 or later. For Entra SQL, install Az.Accounts for all users in PowerShell 7.2. The installer cannot verify the VM's local runtime.";
+
         internal const string TeamsChannelContentSecretRequirement =
             "Connecting Teams for delegated channel messages and replies, and refreshing that connection, require the runtime app's client secret even when it uses a certificate for app-only Team metadata.";
         internal const string TeamsCallRecordsSecretRequirement =
@@ -858,9 +862,9 @@ namespace App.ControlPanel.Engine.Prerequisites
                     "Provide VPN/peering or an in-network installer host, configure App Service integration, and review Azure Monitor Private Link Scope separately if required. Public Graph callbacks/browser tracking still need an approved reachable route; do not assume private-only hosting works for Calls or page tracking.", ProjectReference);
                 if (!config.NetworkConfig.AllowPublicAccess || !string.IsNullOrWhiteSpace(config.NetworkConfig.HybridWorkerVmResourceId))
                     b.Resource("hybrid-worker", "Connected Windows Hybrid Runbook Worker VM", "Automation with private data services",
-                        string.IsNullOrWhiteSpace(config.NetworkConfig.HybridWorkerVmResourceId)
+                        (string.IsNullOrWhiteSpace(config.NetworkConfig.HybridWorkerVmResourceId)
                             ? "No worker selected. For private-only data services, supply an existing connected VM; the installer registers the worker but does not create that VM."
-                            : "An existing worker VM is selected. Approve extension/VM rights at its own scope, managed identity, DNS and access to SQL/private endpoints.",
+                            : "An existing worker VM is selected. Approve extension/VM rights at its own scope, managed identity, DNS and access to SQL/private endpoints.") + " " + HybridWorkerRuntime,
                         "Azure/network owner supplies an existing connected VM. The installer registers its worker group/extension; it does not create the VM.",
                         new[] { PrerequisiteOwner.AzureOwner, PrerequisiteOwner.NetworkOwner }, PrerequisiteStage.BeforeDeployment);
             }

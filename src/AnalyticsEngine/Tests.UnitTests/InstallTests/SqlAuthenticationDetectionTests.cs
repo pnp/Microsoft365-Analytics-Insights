@@ -126,6 +126,13 @@ namespace Tests.UnitTests.InstallTests
                 var server = (await arm.Server.GetAsync()).Value;
                 var database = (await server.GetSqlDatabases().GetAsync("analytics")).Value;
                 var dbInfo = new DatabasePaaSInfo(server, database, config) { AuthMethod = decision.Method };
+                var variable = ConfigureAzureComponentsTasks.MaintenanceTarget(dbInfo);
+                Assert.AreEqual("DatabaseMaintenanceTarget", variable.Name);
+                var target = JObject.Parse((string)JToken.Parse(variable.Value));
+                Assert.AreEqual("contoso-sql.database.windows.net", (string)target["Server"]);
+                Assert.AreEqual("analytics", (string)target["Database"]);
+                Assert.AreEqual(entraOnly, (bool)target["UseManagedIdentity"]);
+                Assert.AreEqual(3, target.Count, "The maintenance target must not carry SQL or installer credentials.");
                 var tasks = new SqlInstallerTasks(config, null, dbInfo, null, "Synthetic operator", null);
                 Assert.IsFalse(tasks.CreateDatabaseUpgradeInfo(new List<string>()).UpgradeLengthChecked, "Until the check has been made, the upgrade makes its own.");
                 await tasks.CheckDatabaseSizeBeforeUpgradeAsync(new SqlConnectionStringBuilder(

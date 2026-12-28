@@ -339,6 +339,9 @@ namespace Tests.UnitTests.InstallTests
                 "resource-health", "resource-private-network", "resource-private-dns", "resource-automation", "resource-hybrid-worker" })
                 Assert.IsTrue(report.Requirements.Any(r => r.Id == id), id);
             StringAssert.Contains(report.Requirements.Single(r => r.Id == "resource-private-dns").AdminAction, "disabled");
+            var worker = report.Requirements.Single(r => r.Id == "resource-hybrid-worker");
+            StringAssert.Contains(worker.AdminAction, "powershell_7_2_path");
+            StringAssert.Contains(worker.AdminAction, "Az.Accounts");
             var sqlRuntime = report.Requirements.Single(r => r.Id == "sql-runtime");
             StringAssert.Contains(sqlRuntime.Identity, "App Service");
             StringAssert.Contains(sqlRuntime.Name, "CREATE TABLE + ALTER ON SCHEMA::dbo");
@@ -362,6 +365,10 @@ namespace Tests.UnitTests.InstallTests
                 "Publicly reachable data services do not require a new Hybrid Worker VM when none is selected.");
             Assert.IsTrue(DeploymentPrerequisites.Build(config).Requirements.Any(r => r.Id == "resource-automation"),
                 "The installer still provisions Automation for usage reports without a Hybrid Worker.");
+            config.NetworkConfig.HybridWorkerVmResourceId = "contoso-worker";
+            config.SolutionConfig.ImportTaskSettings.GraphUsageReports = false;
+            StringAssert.Contains(DeploymentPrerequisites.Build(config).Requirements.Single(r => r.Id == "resource-hybrid-worker").AdminAction,
+                "powershell_7_2_path");
         }
 
         [TestMethod]

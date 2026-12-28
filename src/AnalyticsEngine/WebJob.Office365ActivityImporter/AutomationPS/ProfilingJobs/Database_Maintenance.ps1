@@ -16,38 +16,26 @@ param(
 $ErrorActionPreference = 'Stop'
 $VerbosePreference = 'SilentlyContinue'
 
-$SqlCredential = Get-AutomationPSCredential -Name "SqlCredential" -ErrorAction SilentlyContinue
-$SqlServer = Get-AutomationVariable -Name "SqlServer"
-$SqlDatabase = Get-AutomationVariable -Name "SqlDatabase"
-
-# The "SqlCredential" automation credential only exists while the database uses SQL Server
-# authentication. When the installer configures Microsoft Entra ID authentication there is no login to
-# store, so this Automation account's own managed identity is used instead. See issue #117.
-$UseManagedIdentity = ($null -eq $SqlCredential)
-if ($UseManagedIdentity) {
-    $SqlUsername = ''
-    $SqlPass = ''
-} else {
-    $SqlUsername = $SqlCredential.UserName
-    $SqlPass = $SqlCredential.GetNetworkCredential().Password
+# A previous SQL login or profiling target may still exist after an upgrade. Neither authorises cleanup.
+$targetJson = Get-AutomationVariable -Name "DatabaseMaintenanceTarget"
+if (!$targetJson) { throw 'Missing DatabaseMaintenanceTarget. Run the updated installer before scheduling maintenance.' }
+$target = ConvertFrom-Json -InputObject $targetJson
+if ([string]::IsNullOrWhiteSpace($target.Server) -or [string]::IsNullOrWhiteSpace($target.Database) -or
+    $target.UseManagedIdentity -isnot [bool]) {
+    throw 'Invalid DatabaseMaintenanceTarget. Run the installer to refresh the SQL settings.'
 }
-$SqlConnectionString = "`
-data source=$SqlServer;`
-initial catalog=$SqlDatabase;`
-user id=$SqlUsername;`
-password=$SqlPass;`
-persist security info=True;`
-MultipleActiveResultSets=True;`
-Encrypt=True;`
-Connection Timeout=60"
-if ($UseManagedIdentity) {
-    # No SQL login to put in the connection string: build a credential-free one and attach a Microsoft
-    # Entra ID access token. SqlClient rejects an access token alongside a user id/password.
-    $SqlConnectionString = "data source=$SqlServer;initial catalog=$SqlDatabase;persist security info=False;MultipleActiveResultSets=True;Encrypt=True;Connection Timeout=60"
+$builder = [System.Data.SqlClient.SqlConnectionStringBuilder]::new('MultipleActiveResultSets=True;Encrypt=True;Connection Timeout=60;Pooling=False')
+$builder['Data Source'] = $target.Server
+$builder['Initial Catalog'] = $target.Database
+if (!$target.UseManagedIdentity) {
+    $SqlCredential = Get-AutomationPSCredential -Name "SQLCredential"
+    if (!$SqlCredential) { throw 'SQL login selected but SQLCredential is missing.' }
+    $builder['User ID'] = $SqlCredential.UserName
+    $builder['Password'] = $SqlCredential.GetNetworkCredential().Password
 }
 # Closing the job's connection must release its session-owned maintenance lock immediately.
-$DatabaseConnection = New-Object System.Data.SqlClient.SqlConnection("$SqlConnectionString;Pooling=False")
-if ($UseManagedIdentity) {
+$DatabaseConnection = [System.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
+if ($target.UseManagedIdentity) {
     Connect-AzAccount -Identity | Out-Null
     $SqlAccessToken = Get-AzAccessToken -ResourceUrl "https://database.windows.net/"
     if ($SqlAccessToken.Token -is [System.Security.SecureString]) {

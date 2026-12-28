@@ -98,23 +98,60 @@ namespace Tests.UnitTests.InstallTests
                     Assert.AreEqual(0, arm.Mutations.Count);
                     return;
                 }
-                var write = arm.Mutations.Single();
+                var write = arm.Mutations.Single(m => m.Method == "PUT");
                 Assert.AreEqual("PUT", write.Method);
                 var properties = write.Body["properties"];
                 Assert.AreEqual("Database_Maintenance", (string)properties["runbook"]["name"]);
                 Assert.AreEqual(worker, (string)properties["runOn"]);
                 if (expected == "retarget")
                 {
-                    Assert.AreEqual(links + "/" + Guid.Empty, write.Path);
+                    var unlink = arm.Mutations.Single(m => m.Method == "DELETE");
+                    Assert.AreEqual(links + "/" + Guid.Empty, unlink.Path);
+                    Assert.AreNotEqual(unlink.Path, write.Path);
                     Assert.AreEqual("Operator schedule", (string)properties["schedule"]["name"]);
                     Assert.AreEqual(mode, (string)properties["parameters"]["MAINTENANCETYPE"]);
                     Assert.AreEqual("true", (string)properties["parameters"]["Verbose"]);
                 }
                 else
                 {
+                    Assert.AreEqual(1, arm.Mutations.Count);
                     Assert.AreEqual("Weekly Sunday 11pm", (string)properties["schedule"]["name"]);
                     Assert.AreEqual("weekly", (string)properties["parameters"]["MaintenanceType"]);
                 }
+            }
+        }
+
+        [TestMethod]
+        public async Task MaintenanceSchedule_RestoresTheOriginalLinkIfTheWorkerIsRejected()
+        {
+            using (var arm = new FakeArm())
+            {
+                const string account = Rg + "/providers/Microsoft.Automation/automationAccounts/contoso";
+                var original = account + "/jobSchedules/" + Guid.Empty;
+                arm.Add(account, new JObject { ["name"] = "contoso", ["location"] = "westus", ["properties"] = new JObject() });
+                arm.Add(original, new JObject
+                {
+                    ["name"] = Guid.Empty.ToString(),
+                    ["properties"] = new JObject
+                    {
+                        ["jobScheduleId"] = Guid.Empty.ToString(),
+                        ["runbook"] = new JObject { ["name"] = "Database_Maintenance" },
+                        ["schedule"] = new JObject { ["name"] = "Operator schedule" },
+                        ["parameters"] = new JObject { ["MaintenanceType"] = "weekly" }
+                    }
+                });
+                arm.OverrideResponse = (method, path) => method == "PUT" && path != original
+                    ? FakeArm.Json(HttpStatusCode.BadRequest, new JObject { ["error"] = "Worker unavailable" }) : null;
+                var task = new ProfilingScriptDatabaseMaintenancePSRunbookUploadTask(TaskConfig.NoConfig,
+                    NullLogger.Instance, new AzureLocation("westus"), new Dictionary<string, string>(), "contoso-workers", true);
+                var resource = arm.Group.GetAutomationAccounts().Get("contoso").Value;
+                await Assert.ThrowsExceptionAsync<Azure.RequestFailedException>(() => task.AfterPublishAsync(resource));
+                Assert.AreEqual(1, arm.Mutations.Count(m => m.Method == "DELETE" && m.Path == original));
+                Assert.AreEqual(1, arm.Mutations.Count(m => m.Method == "PUT" && m.Path == original));
+                var restored = arm.Resource(original)["properties"];
+                Assert.AreEqual("Operator schedule", (string)restored["schedule"]["name"]);
+                Assert.AreEqual("weekly", (string)restored["parameters"]["MaintenanceType"]);
+                Assert.IsNull((string)restored["runOn"]);
             }
         }
 
@@ -2382,6 +2419,12 @@ namespace Tests.UnitTests.InstallTests
                         return Json(HttpStatusCode.OK, new JObject { ["value"] = value });
                     }
                     if (_resources.TryGetValue(path, out var resource)) return Json(HttpStatusCode.OK, resource);
+                    if (path.EndsWith("/jobSchedules", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var links = new JArray(Children(path).Select(link => link.DeepClone()));
+                        foreach (var link in links) link["properties"]["parameters"] = null;
+                        return Json(HttpStatusCode.OK, new JObject { ["value"] = links });
+                    }
                     if (KnownLists.Contains(path)) return Json(HttpStatusCode.OK, new JObject { ["value"] = new JArray(Children(path)) });
                     var missingCode = path.Equals(Rg, StringComparison.OrdinalIgnoreCase) ? "ResourceGroupNotFound" : "ResourceNotFound";
                     return Json(HttpStatusCode.NotFound, new JObject { ["error"] = new JObject { ["code"] = missingCode, ["message"] = "Synthetic: not found" } });
@@ -2419,6 +2462,8 @@ namespace Tests.UnitTests.InstallTests
                 if (path.IndexOf("/providers/Microsoft.Web/serverfarms/", StringComparison.OrdinalIgnoreCase) > 0) stored["type"] = "Microsoft.Web/serverfarms";
                 if (path.IndexOf("/jobSchedules/", StringComparison.OrdinalIgnoreCase) > 0)
                 {
+                    if (_resources.ContainsKey(path))
+                        return Json(HttpStatusCode.Conflict, new JObject { ["error"] = "Job schedule already exists" });
                     stored["type"] = "Microsoft.Automation/automationAccounts/jobSchedules";
                     stored["properties"]["jobScheduleId"] = stored["name"];
                     Add(path, stored);

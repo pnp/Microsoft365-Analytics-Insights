@@ -12,3 +12,5 @@ So the zip contains:
 * AutomationPS\ProfilingJobs\Weekly.ps1
 
 The installer unzips the package and finds the three scripts (`ProfilingScriptsLocateTask`). It publishes `Database_Maintenance` and links it to a weekly schedule. The `weekly` mode applies the database history policy from portal Administration before maintaining indexes and statistics. Only deployments with Microsoft 365 usage reports selected also publish the two profiling runbooks.
+
+Use the updated installer to set `DatabaseMaintenanceTarget` before running either maintenance mode. This Automation string variable contains the SQL server, database and detected authentication mode, never credentials. Maintenance reads `SQLCredential` only for SQL login authentication. It does not infer its target or authentication from the optional profiling runbooks' assets.

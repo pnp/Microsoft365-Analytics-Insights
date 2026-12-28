@@ -326,6 +326,7 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 // create a hybrid worker group so runbooks can run inside the VNet
                 if (vnetEnabled && !string.IsNullOrWhiteSpace(config.NetworkConfig?.HybridWorkerVmResourceId))
                 {
+                    logger.LogInformation(DeploymentPrerequisites.HybridWorkerRuntime);
                     _hybridWorkerGroupName = AutomationAccountTask.WorkerGroupName(config.AutomationAccountName);
                     var hwgConfig = TaskConfig.GetConfigForName(_hybridWorkerGroupName)
                         .AddSetting(HybridWorkerGroupTask.CONFIG_KEY_AUTOMATION_ACCOUNT_NAME, config.AutomationAccountName)
@@ -342,7 +343,8 @@ namespace App.ControlPanel.Engine.InstallerTasks
                     logger.LogWarning("VNet is enabled with public network access disabled, but no Hybrid Runbook Worker VM was specified. " +
                         "Database maintenance will NOT be scheduled because the Azure-hosted sandbox cannot reach private endpoints. " +
                         "To enable runbooks: 1) Create a Windows VM connected to the VNet '" + (config.NetworkConfig?.VNetName ?? "<vnet>") + "' (any subnet that can reach the private endpoints), " +
-                        "2) Re-run this installer, 3) On the Networking page set the Hybrid Worker VM Resource ID to that VM, and the installer will register it as a Hybrid Runbook Worker and install the required extension.");
+                        "2) Re-run this installer, 3) On the Networking page set the Hybrid Worker VM Resource ID to that VM, and the installer will register it as a Hybrid Runbook Worker and install the required extension. " +
+                        DeploymentPrerequisites.HybridWorkerRuntime);
                 }
             }
 

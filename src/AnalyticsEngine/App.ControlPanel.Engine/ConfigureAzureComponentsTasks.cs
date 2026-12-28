@@ -5,6 +5,7 @@ using App.ControlPanel.Engine.Models;
 using Azure.ResourceManager.AppService;
 using Azure.ResourceManager.AppService.Models;
 using Azure.ResourceManager.Automation;
+using Azure.ResourceManager.Automation.Models;
 using Azure.ResourceManager.KeyVault;
 using Azure.ResourceManager.Resources;
 using Azure.ResourceManager.Sql;
@@ -102,6 +103,20 @@ namespace App.ControlPanel.Engine
                 await GrantAppServiceDatabaseAccess(webApp, dbInfo);
                 await GrantAutomationAccountDatabaseAccess(automationAccount, dbInfo, webApp?.Id?.Name);
                 await GrantConfiguredDatabaseUsers(dbInfo);
+            }
+
+            if (automationAccount != null)
+            {
+                try
+                {
+                    var target = MaintenanceTarget(dbInfo);
+                    await automationAccount.GetAutomationVariables().CreateOrUpdateAsync(WaitUntil.Completed, target.Name, target, CancellationToken);
+                }
+                catch (Exception ex) when (!CancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogError($"Could not set DatabaseMaintenanceTarget ({ex.GetType().Name}). Skipping runbook publication. Check the existing maintenance schedule and database target before the next run.");
+                    automationAccount = null;
+                }
             }
 
             // Find downloaded installer app
@@ -690,6 +705,24 @@ namespace App.ControlPanel.Engine
             await appServiceContentInstallJob.Install();
 
             return appServiceContentInstallJob.LocalStorageInstallSourceInfo;
+        }
+
+        // Bind cleanup to the same deployment as the portal in one write. Legacy profiling variables
+        // and SQLCredential can survive both a database move and a switch to Entra authentication.
+        internal static AutomationVariableCreateOrUpdateContent MaintenanceTarget(DatabasePaaSInfo dbInfo)
+        {
+            var target = JsonSerializer.Serialize(new
+            {
+                Server = dbInfo.Server.Data.FullyQualifiedDomainName,
+                Database = dbInfo.Database.Data.Name,
+                UseManagedIdentity = dbInfo.AuthMethod == SqlConnectionAuthMethod.EntraId
+            });
+            return new AutomationVariableCreateOrUpdateContent("DatabaseMaintenanceTarget")
+            {
+                Value = JsonSerializer.Serialize(target), // Automation stores a JSON-encoded string asset.
+                IsEncrypted = false,
+                Description = "Installer-managed SQL target and authentication mode for Database_Maintenance"
+            };
         }
 
         async Task InstallSolutionContent(
