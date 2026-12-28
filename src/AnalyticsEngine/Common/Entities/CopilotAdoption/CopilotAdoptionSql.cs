@@ -2330,8 +2330,9 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
             var label = "ISNULL(rt.name, '" + Copilot.CopilotAccessedResourceTaxonomy.UnknownTypeLabel + "')";
 
             // Counts every reference in the window, then subtracts the repeats, found from the duplicate
-            // records' side. Testing each reference as it was counted timed out: the optimiser could not tell
-            // how few needed the test, and at long windows indexed the whole resources table in tempdb.
+            // records' side. Testing each reference as it was counted was much slower over long windows: the
+            // optimiser could not tell how few needed the test, and built a temporary copy of the whole
+            // resources table in tempdb to answer it.
             return
                 "WITH all_rows AS (\r\n" +
                 "    SELECT ar.resource_type_id, COUNT_BIG(*) AS resources\r\n" +

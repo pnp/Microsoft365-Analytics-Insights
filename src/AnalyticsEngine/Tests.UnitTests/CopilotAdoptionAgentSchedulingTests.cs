@@ -323,6 +323,48 @@ namespace Tests.UnitTests
         }
 
         [TestMethod]
+        public async Task ResourceTypesTimeout_IsNotAutomaticallyRetried_ButCanBeRetriedByHand()
+        {
+            var service = new ScriptedService
+            {
+                TransientSql = CopilotAdoptionSql.TopResourceTypesSql(),
+                TransientFailures = int.MaxValue,
+            };
+            service.AuditDates.Add(DateTime.UtcNow.AddDays(-7));
+
+            var analysis = await service.AnalyseAsync();
+
+            Assert.AreEqual(1, service.Calls.Count(c => c.Sql == CopilotAdoptionSql.TopResourceTypesSql()));
+            AssertStep(analysis, CopilotAdoptionSteps.ResourceTypes, true);
+            Assert.AreEqual(true, analysis.Summary.Diagnostics.CanRetryFailedStages);
+            var retryService = new ScriptedService();
+            retryService.AuditDates.AddRange(service.AuditDates);
+
+            var recovered = await retryService.RetryFailedStagesAsync(analysis);
+
+            Assert.AreEqual(1, retryService.Calls.Count(c => c.Sql == CopilotAdoptionSql.TopResourceTypesSql()));
+            AssertStep(recovered, CopilotAdoptionSteps.ResourceTypes, false);
+        }
+
+        [TestMethod]
+        public async Task ResourceTypesConnectionFailure_IsStillAutomaticallyRetried()
+        {
+            var service = new ScriptedService
+            {
+                TransientSql = CopilotAdoptionSql.TopResourceTypesSql(),
+                TransientFailures = 1,
+                TransientException = () => new InvalidOperationException("Synthetic query failure",
+                    new System.ComponentModel.Win32Exception(53)),
+            };
+            service.AuditDates.Add(DateTime.UtcNow.AddDays(-7));
+
+            var analysis = await service.AnalyseAsync();
+
+            Assert.AreEqual(2, service.Calls.Count(c => c.Sql == CopilotAdoptionSql.TopResourceTypesSql()));
+            AssertStep(analysis, CopilotAdoptionSteps.ResourceTypes, false);
+        }
+
+        [TestMethod]
         public async Task NonTransientStageFailure_IsNotAutomaticallyRetried()
         {
             var service = new ScriptedService { FailSql = CopilotAdoptionSql.AgentGrowthSql };

@@ -665,6 +665,15 @@ namespace Common.Entities.CopilotAdoption
             || kind == CopilotAdoptionFailureKinds.Throttled || kind == CopilotAdoptionFailureKinds.Unavailable
             || kind == CopilotAdoptionFailureKinds.Connection;
 
+        /// <summary>
+        /// The resource-types chart is one query whose cost grows with the reporting window. After a timeout,
+        /// an immediate second attempt usually times out too and delays the whole report, so the reader
+        /// decides whether to run it again.
+        /// </summary>
+        private static bool IsLeftForManualRetry(AnalysisStep step) =>
+            step.Name == CopilotAdoptionSteps.ResourceTypes
+            && step.Output.FirstFailure?.FailureKind == CopilotAdoptionFailureKinds.Timeout;
+
         private static void ResetStep(CopilotAdoptionAnalysis analysis, string step)
         {
             var summary = analysis.Summary;
@@ -859,7 +868,8 @@ namespace Common.Entities.CopilotAdoption
                 try
                 {
                     await Task.WhenAll(running);
-                    var retryable = steps.Where(step => !step.Reused && step.Output.CanRetry).ToList();
+                    var retryable = steps.Where(step => !step.Reused && step.Output.CanRetry
+                        && !IsLeftForManualRetry(step)).ToList();
                     if (retryFailures && retryable.Count > 0)
                     {
                         await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
