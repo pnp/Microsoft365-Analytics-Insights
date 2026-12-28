@@ -46,6 +46,9 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(calls, callRecords != null);
             if (teams)
             {
+                var delegated = items.Single(r => r.Id == "teams-delegated");
+                StringAssert.Contains(delegated.AdminAction, "TeamsMaxPagesPerTeamPerCycle");
+                StringAssert.Contains(delegated.AdminAction, "0 disables the page limit");
                 StringAssert.Contains(channelContent.Purpose, "delegated channel messages and replies");
                 StringAssert.Contains(channelContent.Purpose, "app-only Team metadata");
                 Assert.AreNotEqual(PrerequisiteStatus.Blocker, channelContent.Status);

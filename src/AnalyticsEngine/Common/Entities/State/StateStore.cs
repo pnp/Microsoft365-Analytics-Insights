@@ -164,6 +164,9 @@ namespace Common.Entities.State
         /// <summary>Per-channel delta tokens that make Teams channel-message reads incremental.</summary>
         public const string TeamsChannels = "TeamsChannels";
 
+        /// <summary>Unfinished Teams channel reads, separate from committed delta tokens.</summary>
+        public const string TeamsChannelPages = "TeamsChannelPages";
+
         /// <summary>
         /// Which Teams calls webhook subscription the importer created, keyed by notification URL: its id, the fingerprint
         /// of its clientState, its last known expiry, and when a client-secret rotation superseded it. Written by the

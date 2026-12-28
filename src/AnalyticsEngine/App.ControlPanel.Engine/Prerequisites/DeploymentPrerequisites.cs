@@ -468,7 +468,8 @@ namespace App.ControlPanel.Engine.Prerequisites
                 b.Add("teams-delegated", PrerequisiteCategory.DelegatedConnections, "Team.ReadBasic.All + ChannelMessage.Read.All",
                     "Microsoft Graph - delegated, admin consent", "Runtime app + connected Teams member",
                     "Channel messages and replies are read with per-Team delegated refresh tokens, not the runtime app-only token.",
-                    "Consent these delegated permissions; allow openid, email, profile and offline_access. Register the portal Web sign-in redirect URI. A Portal.Administration operator uses Connect to Microsoft Teams and authorises each Team they can access. Private/shared channels still require membership.",
+                    "Consent these delegated permissions; allow openid, email, profile and offline_access. Register the portal Web sign-in redirect URI. A Portal.Administration operator uses Connect to Microsoft Teams and authorises each Team they can access. Private/shared channels still require membership. " +
+                    $"No extra setup for paging: TeamsMaxPagesPerTeamPerCycle is an optional App Service setting (default {Common.Entities.Config.AppConfig.DefaultTeamsMaxPagesPerTeamPerCycle} message and reply pages per Team; 0 disables the page limit). Deferred reads resume from the existing storage account.",
                     "https://learn.microsoft.com/graph/api/channel-list-messages");
                 b.Add("teams-channel-content-credential", PrerequisiteCategory.AppRegistration, "Runtime client secret for Teams channel content",
                     "Runtime app registration", "Portal connection and importer token refresh",

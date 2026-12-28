@@ -34,37 +34,28 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
 
             foreach (var rootMsg in rootMsgs)
             {
-                if (MessageInScope(newSince, rootMsg))
-                {
-                    scope.NewMessages.Add(rootMsg);
-                }
-                foreach (var r in rootMsg.Reactions)
-                {
-                    if (ReactionInScope(newSince, r))
-                    {
-                        scope.AddReaction(r, null, rootMsg.Id);
-                    }
-                }
-
-                scope.RepliesSeen += rootMsg.Replies.Count;
+                AddMessage(scope, rootMsg, null, newSince);
                 foreach (var reply in rootMsg.Replies)
-                {
-                    if (MessageInScope(newSince, reply))
-                    {
-                        scope.NewMessages.Add(reply);
-                        scope.ReplyParents[reply] = rootMsg.Id;
-                    }
-                    foreach (var r in reply.Reactions)
-                    {
-                        if (ReactionInScope(newSince, r))
-                        {
-                            scope.AddReaction(r, rootMsg.Id, reply.Id);
-                        }
-                    }
-                }
+                    AddMessage(scope, reply, rootMsg.Id, newSince);
             }
 
             return scope;
+        }
+
+        // A reply page can arrive on a later cycle than its root. Preserve the same SQL replay identity
+        // without keeping message content in the continuation or fabricating a second root.
+        internal static void AddMessage(ChannelMessageScope scope, ChatMessage message, string parentId, DateTime? newSince)
+        {
+            if (parentId != null) scope.RepliesSeen++;
+            if (MessageInScope(newSince, message))
+            {
+                scope.NewMessages.Add(message);
+                if (parentId != null) scope.ReplyParents[message] = parentId;
+            }
+
+            foreach (var reaction in message.Reactions)
+                if (ReactionInScope(newSince, reaction))
+                    scope.AddReaction(reaction, parentId, message.Id);
         }
 
         /// <summary>

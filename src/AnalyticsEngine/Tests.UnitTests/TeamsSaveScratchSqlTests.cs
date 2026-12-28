@@ -1,6 +1,7 @@
 using Common.Entities;
 using Common.Entities.Entities;
 using Common.Entities.Entities.Teams;
+using Common.Entities.State;
 using Common.Entities.UserScope;
 using Common.Entities.UserScope.Purge;
 using Microsoft.Data.SqlClient;
@@ -19,6 +20,7 @@ using System.Data.Entity.Infrastructure.Interception;
 using System.Data.Entity.Migrations;
 using System.Linq;
 using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
 using Tests.UnitTests.FakeLoaderClasses;
 using WebJob.Office365ActivityImporter.Engine.Entities;
@@ -193,6 +195,90 @@ ALTER ROLE db_datawriter ADD MEMBER contoso_runtime;");
                 if (link != null) payload[linkProperty] = link;
                 return StubGraphHandler.Response(HttpStatusCode.OK, JsonConvert.SerializeObject(payload));
             }
+        }
+
+        [TestMethod]
+        public async Task OnePagePerCycle_RestartsAfterSqlAndStateInterruptions_ClaimsEachThreadAndReactionOnce()
+        {
+            const string team = "contoso-paged";
+            const string channel = "channel-paged";
+            const string key = team + "|" + channel;
+            const string messages = "https://graph.microsoft.com/v1.0/teams/contoso-paged/channels/channel-paged/messages";
+            var tokens = new FailingCheckpointStore();
+            var pages = new InterruptedPages();
+            var schedule = new InMemoryKeyValueStore();
+            var handler = new StubGraphHandler()
+                .Route("/delta", request => JsonPage(new[] { "thread-a", "thread-b" }, "@odata.deltaLink", messages + "/delta?$deltatoken=done"))
+                .Route("/thread-a/replies", request => request.RequestUri.Query == ""
+                    ? JsonPage(new[] { "same" }, "@odata.nextLink", messages + "/thread-a/replies?$skiptoken=more")
+                    : JsonPage(new[] { "last" }))
+                .Route("/thread-b/replies", request => JsonPage(new[] { "same" }));
+            var reader = new GraphChannelMessagesPageReader(StubGraphHandler.Client(handler));
+            Task<List<string>> Cycle(bool saved = true) => CrawlAndSave(team, channel, reader, tokens,
+                expectSaved: saved, budget: new TeamsChannelBudgetProgress(schedule, 0, NullLogger.Instance,
+                    new TeamsChannelPageBudget(pages, 1, NullLogger.Instance)));
+
+            // SQL committed the roots. A crash before the page write retries the *whole* page.
+            pages.Fail = true;
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => Cycle());
+            Assert.IsNull(await schedule.GetStringAsync("budget|" + team));
+            Assert.IsNull(await pages.GetStringAsync(key));
+            Assert.IsNull(await tokens.GetDeltaToken(team, channel));
+            pages.Fail = false;
+            Assert.AreEqual(0, (await Cycle()).Count, "Saved root text must not go back to analysis.");
+            var firstPage = await pages.GetStringAsync(key);
+            Assert.IsFalse(firstPage.Contains("Καλημέρα") || firstPage.Contains(PilotId));
+            Assert.IsNull(await tokens.GetDeltaToken(team, channel), "The terminal root page still has outstanding threads.");
+
+            _database.Execute(@"
+CREATE TRIGGER dbo.test_reject_paged_reaction ON dbo.teams_user_channel_reactions AFTER INSERT AS
+BEGIN
+    THROW 51000, 'Synthetic SQL activity failure.', 1;
+END;");
+            try
+            {
+                await Cycle(saved: false);
+                Assert.AreEqual(firstPage, await pages.GetStringAsync(key), "A failed SQL transaction cannot advance the page.");
+            }
+            finally { _database.Execute("DROP TRIGGER dbo.test_reject_paged_reaction;"); }
+            CollectionAssert.AreEqual(new[] { "same" }, await Cycle());
+            CollectionAssert.AreEqual(new[] { "last" }, await Cycle());
+            Assert.IsNull(await tokens.GetDeltaToken(team, channel));
+
+            tokens.FailWrites = true;
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => Cycle());
+            Assert.IsNull(await tokens.GetDeltaToken(team, channel));
+            tokens.FailWrites = false;
+            Assert.AreEqual(0, (await Cycle()).Count, "A retry after the last fact commit must not repeat its text.");
+            Assert.AreEqual("done", (await tokens.GetDeltaToken(team, channel)).Token);
+            Assert.IsNull(await pages.GetStringAsync(key));
+            var totals = await Totals(channel);
+            Assert.AreEqual((5, 5), (totals.Chats, totals.Reactions), "Two threads reused one reply ID and reaction time.");
+            Assert.AreEqual(7, handler.Requests.Count);
+
+            System.Net.Http.HttpResponseMessage JsonPage(string[] ids, string linkProperty = null, string link = null)
+            {
+                var items = ids.Select(id => new
+                {
+                    id, createdDateTime = LastWeek, body = new { contentType = "text", content = "Contoso Καλημέρα" },
+                    reactions = new[] { new { reactionType = "like", createdDateTime = LastWeek, user = new { user = new { id = PilotId } } } }
+                });
+                var payload = new Dictionary<string, object> { ["value"] = items };
+                if (linkProperty != null) payload.Add(linkProperty, link);
+                return StubGraphHandler.Response(HttpStatusCode.OK, JsonConvert.SerializeObject(payload));
+            }
+        }
+
+        private sealed class InterruptedPages : IKeyValueStore
+        {
+            private readonly InMemoryKeyValueStore _inner = new InMemoryKeyValueStore();
+            public bool Fail { get; set; }
+            public string Description => _inner.Description;
+            public Task<string> GetStringAsync(string key, CancellationToken cancellationToken = default) => _inner.GetStringAsync(key);
+            public Task SetStringAsync(string key, string value, TimeSpan? timeToLive = null, CancellationToken cancellationToken = default)
+                => Fail ? throw new InvalidOperationException("Synthetic state failure.") : _inner.SetStringAsync(key, value);
+            public Task<bool> DeleteAsync(string key, CancellationToken cancellationToken = default) => _inner.DeleteAsync(key);
+            public Task<bool> ExistsAsync(string key, CancellationToken cancellationToken = default) => _inner.ExistsAsync(key);
         }
 
         [TestMethod]
@@ -491,13 +577,14 @@ DECLARE @window int = 20000, @batch int = 4000;
         /// <returns>The messages whose text was handed to Azure AI Language.</returns>
         private static async Task<List<string>> CrawlAndSave(string teamId, string channelId, IChannelMessagesPageReader graph,
             ITeamChannelDeltaTokenStore tokens, bool expectSaved = true, ILogger logger = null, Func<Task> beforeAnalysis = null,
-            UserImportScope scope = null)
+            UserImportScope scope = null, TeamsChannelBudgetProgress budget = null)
         {
             var channel = new ChannelWithReactions { Id = channelId, DisplayName = "Contoso Καλημέρα" };
             var team = new O365Team { Id = teamId, DisplayName = "Contoso", HasRefreshToken = true, Channels = new List<ChannelWithReactions> { channel } };
 
-            var source = new ChannelReadThroughLoader(graph, tokens);
-            await new TeamsChannelCrawler(source).PopulateNewMessagesAndReactions(team.Channels, team.Id, team.PendingChannelDeltaTokenCommits);
+            team.ChannelBudgetProgress = budget;
+            var source = new ChannelReadThroughLoader(graph, tokens, budget?.Pages);
+            await new TeamsChannelCrawler(source, budget).PopulateNewMessagesAndReactions(team.Channels, team.Id, team.PendingChannelDeltaTokenCommits);
 
             var users = new StubGraphHandler()
                 .Json("/users/" + PilotId, JsonConvert.SerializeObject(new { id = PilotId, userPrincipalName = PilotUpn }))
@@ -573,9 +660,10 @@ DECLARE @window int = 20000, @batch int = 4000;
         {
             private readonly ChannelMessagesLoader _loader;
 
-            public ChannelReadThroughLoader(IChannelMessagesPageReader graph, ITeamChannelDeltaTokenStore tokens)
+            public ChannelReadThroughLoader(IChannelMessagesPageReader graph, ITeamChannelDeltaTokenStore tokens, TeamsChannelPageBudget pages = null)
             {
-                _loader = new ChannelMessagesLoader(graph, tokens, NullLogger.Instance);
+                _loader = pages == null ? new ChannelMessagesLoader(graph, tokens, NullLogger.Instance)
+                    : new ChannelMessagesLoader((GraphChannelMessagesPageReader)graph, tokens, NullLogger.Instance, pages);
             }
 
             public Task<TeamChannelDeltaTokenInfo> LoadMessagesAndReactions(ChannelWithReactions channel, string teamId)

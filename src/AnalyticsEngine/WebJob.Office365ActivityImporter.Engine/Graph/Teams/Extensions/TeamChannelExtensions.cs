@@ -28,7 +28,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             {
                 return pendingDeltaTokenCommits ?? new List<TeamChannelDeltaTokenCommit>();
             }
-            var messagesSource = new GraphChannelMessagesSourceLoader(refreshToken, remintAccessToken, deltaTokenStore, logger);
+            var messagesSource = new GraphChannelMessagesSourceLoader(refreshToken, remintAccessToken, deltaTokenStore, logger,
+                httpClient: null, pages: budget?.Pages);
             return await new TeamsChannelCrawler(messagesSource, budget, failures, stats, logger).PopulateNewMessagesAndReactions(channels, team.Id, pendingDeltaTokenCommits);
         }
 

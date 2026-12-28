@@ -1,6 +1,7 @@
 using Common.Entities;
 using Common.Entities.Config;
 using Common.Entities.Entities;
+using Common.Entities.State;
 using Common.Entities.Teams;
 using Microsoft.Extensions.Logging;
 using Microsoft.Graph;
@@ -232,6 +233,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
 
 
             var teamTokenManager = new TeamTokenManager(fullTeam, appConfig, logger);
+            var pageState = StateStore.TryOpen(appConfig, StatePartitions.TeamsChannelPages, logger);
 
             // Load tabs in each channel
             foreach (var channel in fullTeam.Channels)
@@ -242,6 +244,8 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                     if (dbChannel == null)
                     {
                         // Clear delta cache if new channel in DB. Mainly for debug reasons but also if there's no channel, we need to make sure we ignore any delta code (just in case)
+                        // Clear old continuations too, even if the operator temporarily switched paging off.
+                        await pageState.DeleteAsync(PersistedTeamChannelDeltaTokenStore.KeyFor(fullTeam.Id, channel.Id));
                         await teamTokenManager.ChannelDeltaTokenStore.RemoveDeltaToken(fullTeam.Id, channel.Id);
                     }
                 }
@@ -266,10 +270,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             {
                 // We have a token. Load channel msgs/replies/reactions
                 var pendingDeltaTokenCommits = new List<TeamChannelDeltaTokenCommit>();
-                var channelState = Common.Entities.State.StateStore.TryOpen(appConfig, Common.Entities.State.StatePartitions.TeamsChannels, logger);
-                if (appConfig.TeamsMaxChannelsPerTeamPerCycle > 0)
+                var channelState = StateStore.TryOpen(appConfig, StatePartitions.TeamsChannels, logger);
+                if (appConfig.TeamsMaxChannelsPerTeamPerCycle > 0 || appConfig.TeamsMaxPagesPerTeamPerCycle > 0)
                 {
-                    fullTeam.ChannelBudgetProgress = new TeamsChannelBudgetProgress(channelState, appConfig.TeamsMaxChannelsPerTeamPerCycle, logger);
+                    var pages = appConfig.TeamsMaxPagesPerTeamPerCycle == 0 ? null :
+                        new TeamsChannelPageBudget(pageState, appConfig.TeamsMaxPagesPerTeamPerCycle, logger);
+                    fullTeam.ChannelBudgetProgress = new TeamsChannelBudgetProgress(channelState,
+                        appConfig.TeamsMaxChannelsPerTeamPerCycle, logger, pages);
                 }
                 var failureLedger = channelState == null ? null : new TeamsChannelFailureLedger(channelState, logger);
                 fullTeam.ChannelCrawlStats = new TeamsChannelCrawlStats();
@@ -346,11 +353,10 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         }
 
         /// <summary>
-        /// Whether a crawl that ended without stopping refreshed the Team. A Team with no channels, or none that failed, was; one
-        /// where channels failed and none could be read was not - the crawl used its token, but no messages were read.
+        /// A channel still draining its pending replies is not evidence of a completed refresh.
         /// </summary>
         internal static bool CrawlRefreshedTheTeam(TeamsChannelCrawlStats stats)
-            => stats == null || stats.ChannelsFailed == 0 || stats.ChannelsRead > 0;
+            => stats == null || stats.ChannelsRead > 0 || (stats.ChannelsFailed == 0 && stats.ChannelsDeferred == 0);
 
         /// <summary>
         /// The UPN SQL already holds for a member's Entra object id, or <c>null</c>. Several rows can share an object id
