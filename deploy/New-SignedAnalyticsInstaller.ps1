@@ -48,6 +48,8 @@ try {
     foreach ($relative in $files) {
         $copy = Join-Path $staging $relative
         [IO.File]::Copy((Join-Path $PSScriptRoot $relative), $copy)
+        # File.Copy preserves read-only attributes from the distribution.
+        [IO.FileInfo]::new($copy).IsReadOnly = $false
         $null = Set-AuthenticodeSignature -LiteralPath $copy @options
         $signature = Get-AuthenticodeSignature -LiteralPath $copy
         if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $Certificate.Thumbprint -or

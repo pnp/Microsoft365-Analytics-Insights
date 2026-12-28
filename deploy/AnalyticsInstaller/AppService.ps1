@@ -26,18 +26,22 @@ function Invoke-InstallerRequest([string] $Stage, [string] $Uri, $Headers, [stri
     }
 }
 
-function Wait-AnalyticsDeployment([uri] $Scm, [string] $Location, $Headers, [timespan] $Timeout = [timespan]::FromMinutes(30)) {
-    # Never send the ARM token to a redirect, or report another publisher's 'latest' deployment as ours.
+function Wait-AnalyticsDeployment([uri] $Scm, [string] $Location, $Headers, [timespan] $Timeout = [timespan]::FromMinutes(30), [string] $Deployer) {
+    # Kudu can return /latest and change IDs between the temporary and final records.
+    # The query string does not filter the result. Verify our unique marker in the response.
     $statusUri = [uri]::new($Scm, $Location)
     if ($statusUri.Scheme -ne 'https' -or $statusUri.Authority -ne $Scm.Authority -or $statusUri.UserInfo -or
-        $statusUri.AbsolutePath -notmatch '\A/api/deployments/([a-z0-9_-]+)/?\z' -or $Matches[1] -eq 'latest') {
+        $statusUri.AbsolutePath -notmatch '\A/api/deployments/([a-z0-9_-]+)/?\z' -or ($Matches[1] -eq 'latest' -and !$Deployer)) {
         throw 'No deployment-specific Kudu status URL. Check deployment history before retrying; the upload may still be running.'
     }
     $id = $Matches[1]
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
     do {
         $status = Invoke-InstallerRequest 'Deployment status' $statusUri.AbsoluteUri $Headers
-        if ($status.id -cne $id) { throw 'Kudu returned a different deployment. Verify deployment history before retrying.' }
+        if (($id -eq 'latest' -and ($status.deployer -cne $Deployer -or !$status.id)) -or
+            ($id -ne 'latest' -and $status.id -cne $id)) {
+            throw 'Kudu returned a different deployment. Verify deployment history before retrying.'
+        }
         if ($status.complete -is [bool] -and $status.complete) {
             if ([string]$status.status -ne '4') { throw 'Kudu deployment failed. Keep jobs paused and inspect the deployment log.' }
             return
@@ -68,9 +72,16 @@ function Invoke-AnalyticsAppService($Config, $Release, [switch] $Publish) {
     foreach ($name in 'Office365ActivityImporter','AppInsightsImporter') {
         $match = @($jobs | Where-Object name -eq $name)
         if ($match.Count -ne 1) { throw "Expected existing $name on this site. Check the target App Service." }
-        Write-Host "  $name : $($match[0].status)"
-        if ($Publish -and $match[0].status -ne 'Stopped') {
-            throw "Wait for $name to stop before publishing. Check WEBJOBS_STOPPED=1 on every instance."
+        # Kudu's summary can say Stopped while another instance is running.
+        $detail = $match[0].PSObject.Properties['detailed_status']
+        $workers = @(if ($detail -and $detail.Value -is [string]) {
+            $detail.Value -split '\r?\n' | Where-Object { $_.Trim() }
+        })
+        $stopped = $match[0].status -eq 'Stopped' -and $workers.Count -gt 0 -and
+            !($workers -notmatch '^\S+ - Stopped\s*$')
+        Write-Host "  $name : $($match[0].status) (all reported workers confirmed stopped: $stopped)"
+        if ($Publish -and !$stopped) {
+            throw "Wait for $name to stop before publishing. Check WEBJOBS_STOPPED=1 and Kudu status on every instance."
         }
     }
     Write-Host '  App Service and Kudu are accessible. This does not test runtime permissions.'
@@ -82,8 +93,9 @@ function Invoke-AnalyticsAppService($Config, $Release, [switch] $Publish) {
     if (!$paused -or $paused.Value -ne '1') { throw 'Set WEBJOBS_STOPPED=1 and wait for both importers to stop before publishing.' }
     $settings = $null
     Write-Host '  Publishing one ZIP containing the website and both continuous WebJobs ...'
-    $response = Invoke-InstallerRequest 'Kudu upload' "$($scm.AbsoluteUri)api/zipdeploy?isAsync=true" $headers Post $Release.Package
-    Wait-AnalyticsDeployment $scm ([string]$response.Headers['Location']) $headers
+    $deployer = 'AnalyticsInsights-' + [guid]::NewGuid().ToString('N')
+    $response = Invoke-InstallerRequest 'Kudu upload' "$($scm.AbsoluteUri)api/zipdeploy?isAsync=true&deployer=$deployer" $headers Post $Release.Package
+    Wait-AnalyticsDeployment $scm ([string]$response.Headers['Location']) $headers -Deployer $deployer
     Write-Host '  Kudu confirmed deployment. Restarting App Service ...'
     $null = Invoke-InstallerRequest 'App Service restart' "$arm/restart?softRestart=false&synchronous=true&$version" $headers Post
     Write-Host '  Check portal health, then restore the previous WebJobs setting and verify both importers.'

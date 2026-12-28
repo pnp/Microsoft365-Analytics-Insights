@@ -9,7 +9,8 @@
     trusted Windows installer JSON and an independently approved local release.
     TestAppService reads ARM and Kudu. TestDatabase checks the release's SQL chain.
     UpgradeDatabase runs incremental manual migrations, not EF initialisation.
-    DeployContent publishes the portal and both WebJobs and restarts the site.
+    DeployContent requires Kudu to report both jobs stopped on every instance.
+    It publishes the portal and both WebJobs and restarts the site.
     Neither operation changes settings, grants, runbooks or SharePoint.
 
     Use 64-bit Windows PowerShell 5.1 (.NET Framework 4.8, included with
@@ -56,6 +57,11 @@
     certificate on the entry point and every helper before loading any helper.
     Obtain the thumbprint independently. Windows policy must protect the entry
     point itself. Certificate validation may use the OS trust network.
+.PARAMETER SqlAuthentication
+    For TestDatabase and UpgradeDatabase only. The Windows installer detects
+    existing server settings; this script uses the saved preference unless
+    you explicitly select EntraId or SqlLogin. Confirm the method with the DBA
+    and supply the same choice for both actions. Never retries with another identity.
 .PARAMETER MaintenanceConfirmed
     Confirms a backup, sizing review, downtime and paused writers for SQL, or
     paused workloads and a maintenance window for content. Does not resume jobs.
@@ -86,6 +92,7 @@ param(
     [string] $ReleaseDirectory,
     [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string] $ManifestSha256,
     [ValidatePattern('\A[0-9a-fA-F]{40}\z')][string] $SignerThumbprint,
+    [ValidateSet('EntraId','SqlLogin')][string] $SqlAuthentication,
     [switch] $MaintenanceConfirmed,
     [switch] $DatabaseReady,
     [switch] $PassThru
@@ -97,6 +104,7 @@ if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
     throw 'This preview needs approved FullLanguage PowerShell. Ask your administrator to review it; do not disable application control.'
 }
 $check = $Action -eq 'CheckPrerequisites'
+if ($SqlAuthentication -and $Action -notlike '*Database') { throw 'SqlAuthentication applies only to database actions.' }
 if ($check -and ($ConfigPath -or $Password -or $ReleaseDirectory -or $ManifestSha256 -or $MaintenanceConfirmed -or $DatabaseReady)) {
     throw 'CheckPrerequisites needs no configuration, password, release or maintenance options.'
 }
@@ -170,11 +178,16 @@ if ($write -and !$WhatIfPreference) {
 Write-Host "`nMicrosoft 365 Analytics Insights | Existing installation | $Action"
 $config = Read-AnalyticsConfiguration $ConfigPath $Password
 try {
+    $savedAuth = $config.SqlAuth
+    if ($SqlAuthentication) { $config.SqlAuth = $SqlAuthentication }
     $site = "$($config.Subscription) / $($config.Group) / $($config.App)"
     $database = "$($config.Server).database.windows.net / $($config.Database)"
     Write-Host "  Environment   $($config.Environment) (saved selection)"
     Write-Host "  App Service   $site"
-    Write-Host "  Azure SQL     $database ($($config.SqlAuth))"
+    Write-Host "  Azure SQL     $database (saved preference: $savedAuth)"
+    if ($Action -like '*Database') {
+        Write-Host "  SQL sign-in   $($config.SqlAuth) (no server detection or automatic fallback)"
+    }
     Write-Host "  Config        $($config.Version) | $($config.Network)"
     Write-Host "  Saved imports $($config.ImportNames -join ', ')"
     Write-Host '  Scope         Existing settings, permissions and infrastructure are NOT updated.'
@@ -183,7 +196,7 @@ try {
     if ($config.SqlAuth -eq 'SqlLogin' -and (!$config.SqlPassword -or $config.SqlLogin -isnot [string] -or
         [string]::IsNullOrWhiteSpace($config.SqlLogin))) {
         if ($Action -like '*Database') { throw 'A database action requires the saved SQL login and encrypted password.' }
-        Write-Host '  SQL blocked   Saved login or password missing. Database actions cannot run with this file.'
+        Write-Host '  SQL blocked   Saved login or password missing. Confirm the sign-in method with the DBA before a database action.'
     }
 
     $release = $null
@@ -208,7 +221,7 @@ try {
         Write-Host 'Next: -Action TestAppService, then -Action TestDatabase for a release with migrations.'
         Write-Host 'Preview UpgradeDatabase and DeployContent separately with -WhatIf. See Get-Help -Full for the checklist.'
     } else {
-        $target = if ($Action -like '*Database') { $database } else { $site }
+        $target = if ($Action -like '*Database') { "$database ($($config.SqlAuth))" } else { $site }
         $operation = switch ($Action) {
             'TestAppService'  { 'Check App Service and Kudu access' }
             'TestDatabase'    { 'Read SQL migration readiness' }
@@ -232,6 +245,7 @@ try {
     if ($PassThru) {
         [pscustomobject]@{
             Action = $Action; Outcome = $outcome; Environment = $config.Environment; AppService = $site; Database = $database
+            SavedSqlAuthentication = $savedAuth; SqlAuthentication = $config.SqlAuth
             Imports = $config.Imports
             Commit = $(if ($release) { $release.Commit })
             ManifestSha256 = $(if ($release) { $release.Hash })

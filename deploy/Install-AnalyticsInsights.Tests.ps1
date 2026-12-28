@@ -141,6 +141,31 @@ Describe 'PowerShell installer' {
         } finally { $cert.Dispose(); $key.Dispose() }
     }
 
+    It 'signs writable copies from a read-only distribution without changing the source' {
+        if ($PSVersionTable.PSEdition -ne 'Desktop' -and !$IsWindows) { return }
+        $source = Join-Path $TestDrive 'ReadOnly'
+        $null = New-Item -ItemType Directory -Path $source
+        Copy-Item -LiteralPath $entry, (Join-Path $PSScriptRoot 'New-SignedAnalyticsInstaller.ps1'), (Join-Path $PSScriptRoot 'AnalyticsInstaller') -Destination $source -Recurse
+        $original = Get-Item -LiteralPath (Join-Path $source 'AnalyticsInstaller\Release.ps1')
+        $key = [Security.Cryptography.RSA]::Create()
+        $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+            'CN=Contoso Test', $key, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $cert = $request.CreateSelfSigned([DateTimeOffset]::Now.AddMinutes(-1), [DateTimeOffset]::Now.AddHours(1))
+        try {
+            $original.IsReadOnly = $true
+            function Set-AuthenticodeSignature($LiteralPath) {
+                if ((Get-Item -LiteralPath $LiteralPath).IsReadOnly) { throw 'Cannot sign a read-only copy' }
+            }
+            function Get-AuthenticodeSignature { @{ Status = 'Valid'; SignerCertificate = $cert } }
+            & (Join-Path $source 'New-SignedAnalyticsInstaller.ps1') -Certificate $cert -Destination (Join-Path $TestDrive 'SignedCopy') -Confirm:$false
+            (Get-Item -LiteralPath $original.FullName).IsReadOnly | Should Be $true
+        } finally {
+            $original.IsReadOnly = $false
+            $cert.Dispose()
+            $key.Dispose()
+        }
+    }
+
     It 'preserves JSON types and rejects ambiguous escaped targets and malformed release input' {
         $json = '{"EnvironmentType":1,"items":[null],"empty":[],"label":"a,}","code":"2026-01-01T00:00:00Z"}'
         $read = Read-InstallerJson ([Text.Encoding]::UTF8.GetBytes($json)) 'test input'
@@ -257,6 +282,32 @@ Describe 'PowerShell installer' {
         finally { $connection.Dispose() }
     }
 
+    It 'previews an explicit existing-server authentication choice without changing the saved preference' {
+        $existing = Join-Path $TestDrive 'Existing.json'
+        $both = $saved.Clone()
+        $both.SQLServerAdminUsername = 'Contoso'
+        $both.SQLServerAdminPasswordHash = $cipher
+        $both | ConvertTo-Json -Depth 5 | Set-Content $existing
+        $db = @{ ConfigPath = $existing; Password = $password; PassThru = $true; ReleaseDirectory = $TestDrive }
+        $preview = & $entry @db -Action UpgradeDatabase -SqlAuthentication SqlLogin -WhatIf
+        $preview.SqlAuthentication | Should Be 'SqlLogin'
+        $preview.SavedSqlAuthentication | Should Be 'EntraId'
+        (& $entry @db -Action TestDatabase -WhatIf).SqlAuthentication | Should Be 'EntraId'
+        Assert-Refused { & $entry @options -Action TestDatabase -SqlAuthentication SqlLogin -ReleaseDirectory $TestDrive -WhatIf } 'saved SQL login'
+        Assert-Refused { & $entry @options -Action TestAppService -SqlAuthentication EntraId -WhatIf } 'only to database actions'
+    }
+
+    It 'uses the approved Entra override for both database actions without retrying a saved SQL login' {
+        $existing = Join-Path $TestDrive 'ExistingSql.json'
+        Set-Content $existing $savedJson.Replace('"EntraId"', '"SqlLogin"')
+        $db = @{ ConfigPath = $existing; Password = $password; ReleaseDirectory = $TestDrive; SqlAuthentication = 'EntraId'; Confirm = $false }
+        $requests = [Collections.Generic.List[string]]::new()
+        function Invoke-RestMethod($Body) { $requests.Add($Body.scope); throw 'Simulated refusal' }
+        Assert-Refused { & $entry @db -Action TestDatabase } 'Entra authentication failed'
+        Assert-Refused { & $entry @db -Action UpgradeDatabase -ManifestSha256 $digest -MaintenanceConfirmed } 'Entra authentication failed'
+        ($requests -join ',') | Should Be 'https://database.windows.net/.default,https://database.windows.net/.default'
+    }
+
     It 'reports authentication failure without returning the token service response' {
         function Invoke-RestMethod { throw 'sensitive service response' }
         $errorText = try { Get-InstallerToken @{ Client = 'Contoso'; Tenant = 'Contoso'; InstallerSecret = $password } 'management.azure.com' }
@@ -275,7 +326,7 @@ Describe 'PowerShell installer' {
         ($calls -join ',') | Should Be 'read,read,read,write'
     }
 
-    It 'rejects redirects, latest, mismatched deployments, failed status and timeout' {
+    It 'rejects redirects, uncorrelated latest, mismatched deployments, failed status and timeout' {
         $scm = [uri]'https://contoso.scm.azurewebsites.net'
         function Invoke-InstallerRequest { throw 'Unexpected request' }
         foreach ($location in 'https://other.invalid/api/deployments/test','/api/deployments/latest','') {
@@ -299,20 +350,40 @@ Describe 'PowerShell installer' {
                 reserved = $false; state = 'Running'; defaultHostName = 'contoso.azurewebsites.net'
                 hostNameSslStates = @(@{ name = 'contoso.scm.azurewebsites.net'; hostType = 'Repository' })
             } }
-            $jobs = @(@{ name = 'Office365ActivityImporter'; status = 'Stopped' }, @{ name = 'AppInsightsImporter'; status = 'Stopped' })
+            $jobs = @(
+                [pscustomobject]@{ name = 'Office365ActivityImporter'; status = 'Stopped'; detailed_status = 'worker1 - Stopped' }
+                [pscustomobject]@{ name = 'AppInsightsImporter'; status = 'Stopped'; detailed_status = 'worker1 - Stopped' }
+            )
             $pause = [pscustomobject]@{ WEBJOBS_STOPPED = '1' }
             $release = @{ Package = [byte[]]@(1,2,3) }
             $calls = [Collections.Generic.List[string]]::new()
             $restartFails = $false
+            $tracking = @{ Latest = $false; OtherPublisher = $false; Polls = 0 }
             function Get-InstallerToken { 'synthetic' }
+            function Start-Sleep {}
             function Invoke-InstallerRequest($Stage, $Uri, $Headers, $Method = 'Get', $Package) {
                 $calls.Add("$Method $(([uri]$Uri).AbsolutePath)")
                 switch ($Stage) {
                     'App Service lookup' { $site }
                     'Kudu access' { $jobs }
                     'Read WebJobs pause state' { @{ properties = $pause } }
-                    'Kudu upload' { @{ Headers = @{ Location = @('/api/deployments/contoso') } } }
-                    'Deployment status' { @{ id = 'contoso'; status = 4; complete = $true } }
+                    'Kudu upload' {
+                        $location = '/api/deployments/contoso'
+                        if ($tracking.Latest) {
+                            $tracking.Deployer = [regex]::Match($Uri, '[?&]deployer=([^&]+)').Groups[1].Value
+                            $location = "/api/deployments/latest?deployer=$($tracking.Deployer)&time=2026-01-01_00-00-00Z"
+                        }
+                        @{ Headers = @{ Location = @($location) } }
+                    }
+                    'Deployment status' {
+                        $tracking.Polls++
+                        if (!$tracking.Latest) { return @{ id = 'contoso'; status = 4; complete = $true } }
+                        if ($tracking.Polls -eq 1) {
+                            return @{ id = 'temp'; deployer = $tracking.Deployer; status = 0; complete = $false }
+                        }
+                        $publisher = if ($tracking.OtherPublisher) { 'other' } else { $tracking.Deployer }
+                        @{ id = 'final'; deployer = $publisher; status = 4; complete = $true }
+                    }
                     'App Service restart' { if ($restartFails) { throw 'Restart failed' } }
                     default { throw 'Unexpected request' }
                 }
@@ -340,6 +411,31 @@ Describe 'PowerShell installer' {
             $pause.WEBJOBS_STOPPED = '0'
             Assert-Refused { Invoke-AnalyticsAppService $config $release -Publish } 'WEBJOBS_STOPPED=1'
             ($calls -join ',') | Should Not Match 'zipdeploy|restart'
+        }
+
+        It 'does not publish when the summary hides a running WebJob instance or worker status is unknown' {
+            foreach ($detail in "worker1 - Running`r`nworker2 - Stopped`r`n", '', $null) {
+                $jobs[1].detailed_status = $detail
+                Assert-Refused { Invoke-AnalyticsAppService $config $release -Publish } 'Wait for AppInsightsImporter'
+            }
+            $jobs[1].PSObject.Properties.Remove('detailed_status')
+            Assert-Refused { Invoke-AnalyticsAppService $config $release -Publish } 'Wait for AppInsightsImporter'
+            ($calls -join ',') | Should Not Match 'zipdeploy|restart'
+        }
+
+        It 'correlates the Kudu latest response across temporary and final IDs, never another upload' {
+            $tracking.Latest = $true
+            $jobs[0].detailed_status = "worker1 - Stopped`r`nworker2 - Stopped`r`n"
+            Invoke-AnalyticsAppService $config $release -Publish
+            $tracking.Deployer | Should Not BeNullOrEmpty
+            $tracking.Polls | Should Be 2
+            $calls[-1] | Should Be "Post $resource/restart"
+            $previous = $tracking.Deployer
+            $calls.Clear()
+            $tracking.OtherPublisher = $true
+            Assert-Refused { Invoke-AnalyticsAppService $config $release -Publish } 'different deployment'
+            $tracking.Deployer | Should Not Be $previous
+            ($calls -join ',') | Should Not Match 'restart'
         }
 
         It 'only restarts after the exact upload succeeds, without changing settings or resuming jobs' {
