@@ -163,11 +163,14 @@ namespace Tests.UnitTests
             {
                 Interactions = 900,
                 People = 40,
-                Jailbreak = new DlpGovernanceRate { FlaggedInteractions = people * 2, FlaggedPeople = people, ReportedInteractions = 800, ReportedPeople = 30 },
-                Xpia = new DlpGovernanceRate { FlaggedInteractions = 0, FlaggedPeople = 0, ReportedInteractions = people * 3, ReportedPeople = people },
+                Jailbreak = new DlpGovernanceRate { FlaggedInteractions = people * 2, FlaggedPeople = people, ReportedInteractions = 800, ReportedPeople = 30,
+                    CleanPeople = 30, UnknownPeople = 10 },
+                Xpia = new DlpGovernanceRate { FlaggedInteractions = 0, FlaggedPeople = 0, ReportedInteractions = people * 3, ReportedPeople = people,
+                    CleanPeople = people, UnknownPeople = 30, ResourceUnknownPeople = 10 },
                 SensitivityLabels = new DlpGovernanceLabelShare
                 {
                     LabelledResources = people, LabelledPeople = people, Resources = 100, InteractionsWithResources = 60, People = 20,
+                    UnlabelledPeople = 20, WithoutResourcePeople = 20,
                 },
                 InteractionsWithModel = people,
                 PeopleWithModel = people,

@@ -59,10 +59,11 @@ VALUES ('00000000-0000-0000-0000-000000000000', 1);");
                     {
                         (Name: "Messages", Sql: DlpAPIController.GovernanceMessagesSql,
                             Columns: new[] { "Interactions", "JailbreakReported", "JailbreakFlagged",
-                                "People", "JailbreakReportedPeople", "JailbreakFlaggedPeople" }),
+                                "People", "JailbreakReportedPeople", "JailbreakFlaggedPeople", "JailbreakCleanPeople", "JailbreakUnknownPeople" }),
                         (Name: "Resources", Sql: DlpAPIController.GovernanceResourcesSql,
                             Columns: new[] { "InteractionsWithResources", "Resources", "LabelledResources", "XpiaReported", "XpiaFlagged",
-                                "People", "LabelledPeople", "XpiaReportedPeople", "XpiaFlaggedPeople" }),
+                                "People", "LabelledPeople", "XpiaReportedPeople", "XpiaFlaggedPeople", "XpiaCleanPeople", "XpiaUnknownPeople",
+                                "ResourceUnknownPeople", "UnlabelledPeople", "WithoutResourcePeople" }),
                         (Name: "Models", Sql: DlpAPIController.GovernanceModelsSql,
                             Columns: new[] { "Name", "IsTotal", "Interactions", "People" }),
                         (Name: "Plugins", Sql: DlpAPIController.GovernancePluginsSql,
@@ -316,6 +317,47 @@ INSERT dbo.copilot_event_ai_system_plugins (copilot_chat_id, ai_system_plugin_id
                 Assert.AreEqual("Contoso Model", result.Models.Single().Name);
                 Assert.AreEqual(1d, result.Models.Single().Share.Value);
                 Assert.AreEqual(1L, result.InteractionsWithPlugin);
+            }
+        }
+
+        [DataTestMethod]
+        [DataRow(0, false)]
+        [DataRow(1, true)]
+        [DataRow(4, true)]
+        [DataRow(5, false)]
+        public async Task Governance_FloorsUnflaggedUnlabelledAndUnreportedTurnsByTheirOwnPeople(int people, bool withheld)
+        {
+            using (var db = NewDatabase())
+            {
+                var when = DateTime.UtcNow.AddDays(-1);
+                for (var user = 1; user <= 10; user++)
+                {
+                    var chat = Chat(db, user, user, when);
+                    Message(db, chat, true);
+                    Resource(db, chat, true, 1);
+                    if (user > people) continue;
+                    // The same people also made flagged turns. Subtracting headcounts would give zero.
+                    var clean = Chat(db, 20 + user, user, when);
+                    Message(db, clean, false);
+                    Resource(db, clean, false);
+                }
+
+                var full = await Governance(db);
+                var reader = full.WithoutFewPeople(5);
+                Assert.AreEqual(withheld, reader.Jailbreak.FlaggedInteractions == null);
+                Assert.AreEqual(withheld, reader.Xpia.RatePer10000 == null);
+                Assert.AreEqual(withheld, reader.SensitivityLabels.Share == null);
+                Assert.AreEqual(10L + people, reader.SensitivityLabels.Resources);
+                Assert.AreEqual(10L, full.SensitivityLabels.LabelledResources);
+                Assert.AreEqual(10L, full.Xpia.FlaggedInteractions);
+
+                for (var user = 1; user <= people; user++)
+                    Chat(db, 40 + user, user, when);
+                reader = (await Governance(db)).WithoutFewPeople(5);
+                Assert.AreEqual(withheld, reader.Jailbreak.ReportedInteractions == null);
+                Assert.AreEqual(withheld, reader.Xpia.ReportedInteractions == null);
+                Assert.AreEqual(withheld, reader.SensitivityLabels.InteractionsWithResources == null);
+                Assert.AreEqual(10L + people, reader.SensitivityLabels.Resources, "Missing resources must not count as resources.");
             }
         }
 

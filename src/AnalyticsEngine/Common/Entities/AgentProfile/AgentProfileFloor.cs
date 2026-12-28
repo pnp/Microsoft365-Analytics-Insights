@@ -108,8 +108,9 @@ namespace Common.Entities.AgentProfile
 
             var smallWeeks = WeeksOfSmallDatesOnly(built.Trend, minimumPeople);
             copy.Trend = WithSmallWeeksWithheldWhole(WithoutSmallDays(built.Trend, minimumPeople), smallWeeks, built.From, built.To);
-            if (copy.FirstActiveDate.HasValue && smallWeeks.Contains(MondayOf(copy.FirstActiveDate.Value))) copy.FirstActiveDate = null;
-            if (copy.LastActiveDate.HasValue && smallWeeks.Contains(MondayOf(copy.LastActiveDate.Value))) copy.LastActiveDate = null;
+            // Only repeat dates the trend actually discloses, including in a week with a mix of large and small days.
+            if (!copy.Trend.Any(day => day.Date == copy.FirstActiveDate && !day.Withheld)) copy.FirstActiveDate = null;
+            if (!copy.Trend.Any(day => day.Date == copy.LastActiveDate && !day.Withheld)) copy.LastActiveDate = null;
             copy.Departments = WithoutSmallDepartments(built.Departments, minimumPeople, built.UnattributedTurns, out var leftOut);
             copy.MoreDepartments = leftOut > 0 || built.Departments.Count > AgentProfileSql.TopDepartments;
             return copy;

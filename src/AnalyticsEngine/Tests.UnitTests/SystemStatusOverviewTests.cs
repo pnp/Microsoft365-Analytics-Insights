@@ -780,6 +780,15 @@ namespace Tests.UnitTests
                     PortalAccessPolicy.Enforcing,
                     _ => new SystemStatusAPIController(count, shared)))
                 {
+                    var reader = await host.Client.GetAsync("api/SystemStatus");
+                    Assert.AreEqual(HttpStatusCode.OK, reader.StatusCode);
+                    var trimmed = JObject.Parse(await reader.Content.ReadAsStringAsync())["dataCounts"];
+                    Assert.IsNull(trimmed[1]["earliestUtc"]);
+                    Assert.IsNull(trimmed[1]["newestUtc"]);
+                    Assert.AreEqual(12_345_678L, (long)trimmed[1]["count"]);
+                    Assert.IsNotNull(trimmed[0]["lastRefreshUtc"]);
+
+                    host.Principal = PortalTestHost.SignedIn(PortalRoles.SeePii);
                     var response = await host.Client.GetAsync("api/SystemStatus");
                     Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
                     var json = await response.Content.ReadAsStringAsync();

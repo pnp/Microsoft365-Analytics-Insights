@@ -72,13 +72,16 @@ namespace Web.AnalyticsWeb.Controllers
         [Route("")]
         public async Task<IHttpActionResult> Get(CancellationToken cancellationToken)
         {
-            var administration = PortalAccess.Evaluate(Request, User).Administration;
+            var access = PortalAccess.Evaluate(Request, User);
 
             var appConfig = new AppConfig();
             var imports = appConfig.ImportJobSettings;
             var dataCounts = await BuildDataCountsAsync(imports, cancellationToken);
 
-            if (!administration)
+            if (!access.SeePii)
+                dataCounts = dataCounts.Select(figure => figure.WithoutRecordDates()).ToList();
+
+            if (!access.Administration)
             {
                 return Ok(SystemStatusApiModel.ForInsights(
                     Common.Entities.BuildConstants.BuildLabel,

@@ -800,7 +800,7 @@ export default function CoworkPanel({
                       {formatCount(row.regularCoworkUsers)}
                     </td>
                     <td className={`${table.td} ${table.tdNumeric}`}>
-                      {formatCount(row.averageCoordinationLoad)}
+                      {row.averageCoordinationLoad === null && row.primeCandidates !== null ? <FewPeopleDash /> : formatCount(row.averageCoordinationLoad)}
                     </td>
                     <td className={`${table.td} ${table.tdNumeric}`}>
                       {row.averageFluency === null ? <FewPeopleDash /> : Math.round(row.averageFluency)}

@@ -397,6 +397,9 @@ namespace Common.Entities.CopilotAdoption
         internal int FluentPeople { get; set; }
 
         [JsonIgnore]
+        internal int CoordinationPeople { get; set; }
+
+        [JsonIgnore]
         internal int AgentUplifts { get; set; }
 
         /// <summary>A copy, so a reader's trimmed summary never edits the cached row.</summary>

@@ -94,6 +94,13 @@ namespace Web.AnalyticsWeb.Models
 
         public NamedCountModel() { }
 
+        internal NamedCountModel WithoutRecordDates()
+        {
+            var copy = (NamedCountModel)MemberwiseClone();
+            copy.EarliestUtc = copy.NewestUtc = null;
+            return copy;
+        }
+
         public NamedCountModel(string key, string name, long? count, string hint = null)
         {
             Key = key;

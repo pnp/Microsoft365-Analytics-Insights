@@ -78,7 +78,7 @@ import WorkloadCoverageNotice from '../components/copilotAdoption/WorkloadCovera
 import AdoptionPeriodControl, { periodLabel, type FixedPeriod } from '../components/copilotAdoption/AdoptionPeriodControl';
 import SeatHolderTimeSavedModel from '../components/copilotAdoption/SeatHolderTimeSavedModel';
 import PiiHiddenNote from '../components/shared/PiiHiddenNote';
-import { SegmentTable, BAND_COLOUR_LIST, PRIVACY_FLOOR, SmallestGroupWithheldNote } from '../components/copilotAdoption/adoptionShared';
+import { SegmentTable, BAND_COLOUR_LIST, PRIVACY_FLOOR, SmallestGroupWithheldNote, FewPeopleDash } from '../components/copilotAdoption/adoptionShared';
 import { ManagerModellingLine, hasManagerModelling } from '../components/copilotAdoption/ManagerModelling';
 import { KpiGrid, formatCount, formatDate, formatPct, weightSharePct } from '../components/shared/KpiGrid';
 import type { KpiDefinition } from '../components/shared/KpiGrid';
@@ -1522,7 +1522,7 @@ function ExecutiveDepartmentTable({ summary }: { summary: CopilotAdoptionSummary
   // back (#844); that dash says so.
   const rows = [...(summary.habitByDepartment ?? [])]
     .map((row) => {
-      const habitRatePct = row.licensedUsers > 0 ? (row.habitualUsers / row.licensedUsers) * 100 : 0;
+      const habitRatePct = row.habitualUsers == null ? null : row.licensedUsers > 0 ? (row.habitualUsers / row.licensedUsers) * 100 : 0;
       const idleSeats = row.neverUsedUsers;
       const candidates = row.recommendedCandidates ?? undefined;
       return {
@@ -1533,7 +1533,7 @@ function ExecutiveDepartmentTable({ summary }: { summary: CopilotAdoptionSummary
         netOpportunity: candidates === undefined ? undefined : candidates - idleSeats,
       };
     })
-    .sort((a, b) => a.habitRatePct - b.habitRatePct || b.licensedUsers - a.licensedUsers)
+    .sort((a, b) => (a.habitRatePct ?? Infinity) - (b.habitRatePct ?? Infinity) || b.licensedUsers - a.licensedUsers)
     .slice(0, 8);
 
   if (rows.length === 0) {
@@ -1563,7 +1563,7 @@ function ExecutiveDepartmentTable({ summary }: { summary: CopilotAdoptionSummary
           {rows.map((row) => (
             <tr key={row.segment}>
               <td className={styles.skuCell}>{serverPlaceholderText(t, row.segment)}</td>
-              <td className={styles.skuCell}>{formatPct(row.habitRatePct)}</td>
+              <td className={styles.skuCell}>{row.habitRatePct === null ? <FewPeopleDash /> : formatPct(row.habitRatePct)}</td>
               <td className={styles.skuCell}>{formatCount(row.licensedUsers)}</td>
               <td className={styles.skuCell}>{formatCount(row.idleSeats)}</td>
               <td className={styles.skuCell}>
@@ -2373,13 +2373,13 @@ function AccountabilityRollupTable({
                 })}
               </td>
               <td className={styles.skuCell}>
-                {t('copilotAdoption.page.habitual', {
+                {row.habitualUsers == null ? <FewPeopleDash /> : t('copilotAdoption.page.habitual', {
                   v0: formatPct(row.licensedUsers === 0 ? 0 : (row.habitualUsers / row.licensedUsers) * 100),
                   v1: formatCount(row.habitualUsers),
                 })}
               </td>
               <td className={styles.skuCell}>
-                {t('copilotAdoption.page.reclaimableCertainProbableReview', {
+                {row.reclaimableSeats == null ? <FewPeopleDash /> : t('copilotAdoption.page.reclaimableCertainProbableReview', {
                   v0: formatCount(row.reclaimableSeats),
                   v1: formatCount(row.reclaimCertainSeats),
                   v2: formatCount(row.reclaimProbableSeats),
@@ -2387,7 +2387,7 @@ function AccountabilityRollupTable({
                 })}
               </td>
               <td className={styles.skuCell}>
-                {t('copilotAdoption.page.needActionReclaimWinBackCoachBroadenDeepenReview', {
+                {row.opportunityUsers == null ? <FewPeopleDash /> : t('copilotAdoption.page.needActionReclaimWinBackCoachBroadenDeepenReview', {
                   v0: formatCount(row.opportunityUsers),
                   v1: formatCount(row.reclaimUsers),
                   v2: formatCount(row.reengageUsers),

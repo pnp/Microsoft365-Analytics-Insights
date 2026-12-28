@@ -513,7 +513,7 @@ export function opportunityRationale(t: TFunction, row: LicenceOpportunityRow): 
 
 export function agentHealthReason(t: TFunction, row: AgentUsageRow, options: CopilotAdoptionOptions): string {
   // Every other sentence quotes the figures this row does not have.
-  if (row.figuresWithheld) return t('copilotAdoptionAgents.agents.withheld.healthReason');
+  if (row.figuresWithheld || row.healthReason === null) return t('copilotAdoptionAgents.agents.withheld.healthReason');
   switch (row.health) {
     case AgentHealth.New:
       return t('copilotAdoptionAgents.server.healthReason.new', { days: options.agentNewDays });

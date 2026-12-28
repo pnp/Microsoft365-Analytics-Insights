@@ -149,7 +149,7 @@ namespace Tests.UnitTests
                 "Every date of the week is listed, so the reader cannot tell which of them the weekly report's figure was made on.");
             Assert.IsTrue(shown.Trend.Where(d => MondayOn(d.Date) == monday).All(d => d.Withheld && d.Turns == null && d.Users == null));
             Assert.IsNull(shown.FirstActiveDate, "The first date the agent was used on is the week's only date.");
-            Assert.AreEqual(monday.AddDays(10), shown.LastActiveDate, "The last is in a week of five or more people, and is given.");
+            Assert.IsNull(shown.LastActiveDate, "The last date is the withheld complement in the second week.");
             Assert.AreEqual(3, shown.ActiveDays, "Active days stay: here they say how many dates, not which.");
             Assert.AreEqual(built.Turns, shown.Turns);
             Assert.AreEqual(9, shown.Users);
@@ -255,10 +255,10 @@ namespace Tests.UnitTests
 
                 Assert.IsTrue(shown.Trend.Where(d => !builtByDate.ContainsKey(d.Date)).All(d => wholeWeeks.Contains(MondayOn(d.Date))),
                     "A date nobody used the agent on is listed only in a week listed whole: " + trace);
-                Assert.AreEqual(built.FirstActiveDate.HasValue && !wholeWeeks.Contains(MondayOn(built.FirstActiveDate.Value)) ? built.FirstActiveDate : null,
-                    shown.FirstActiveDate, "The first date is given unless it falls in a week listed whole: " + trace);
-                Assert.AreEqual(built.LastActiveDate.HasValue && !wholeWeeks.Contains(MondayOn(built.LastActiveDate.Value)) ? built.LastActiveDate : null,
-                    shown.LastActiveDate, "The last date is given unless it falls in a week listed whole: " + trace);
+                Assert.AreEqual(built.FirstActiveDate.HasValue && !shownByDate[built.FirstActiveDate.Value].Withheld ? built.FirstActiveDate : null,
+                    shown.FirstActiveDate, "The first date needs a visible day: " + trace);
+                Assert.AreEqual(built.LastActiveDate.HasValue && !shownByDate[built.LastActiveDate.Value].Withheld ? built.LastActiveDate : null,
+                    shown.LastActiveDate, "The last date needs a visible day: " + trace);
                 Assert.AreEqual(built.ActiveDays, shown.ActiveDays, trace);
 
                 foreach (var week in dates.GroupBy(d => MondayOn(d.Date)))

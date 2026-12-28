@@ -316,7 +316,7 @@ namespace Common.Entities.CopilotAdoption
         public int ActiveUsers { get; set; }
 
         [JsonProperty("habitualUsers")]
-        public int HabitualUsers { get; set; }
+        public int? HabitualUsers { get; set; }
 
         [JsonProperty("neverUsedUsers")]
         public int NeverUsedUsers { get; set; }
@@ -430,53 +430,53 @@ namespace Common.Entities.CopilotAdoption
         public string EmptySegmentKey { get; set; }
 
         [JsonProperty("reclaimableSeats")]
-        public int ReclaimableSeats { get; set; }
+        public int? ReclaimableSeats { get; set; }
 
         [JsonProperty("reclaimCertainSeats")]
-        public int ReclaimCertainSeats { get; set; }
+        public int? ReclaimCertainSeats { get; set; }
 
         [JsonProperty("reclaimProbableSeats")]
-        public int ReclaimProbableSeats { get; set; }
+        public int? ReclaimProbableSeats { get; set; }
 
         [JsonProperty("reclaimReviewSeats")]
-        public int ReclaimReviewSeats { get; set; }
+        public int? ReclaimReviewSeats { get; set; }
 
         [JsonProperty("reclaimExcludedUsers")]
-        public int ReclaimExcludedUsers { get; set; }
+        public int? ReclaimExcludedUsers { get; set; }
 
         [JsonProperty("reclaimUsers")]
-        public int ReclaimUsers { get; set; }
+        public int? ReclaimUsers { get; set; }
 
         [JsonProperty("reengageUsers")]
-        public int ReengageUsers { get; set; }
+        public int? ReengageUsers { get; set; }
 
         [JsonProperty("coachUsers")]
-        public int CoachUsers { get; set; }
+        public int? CoachUsers { get; set; }
 
         [JsonProperty("broadenUsers")]
-        public int BroadenUsers { get; set; }
+        public int? BroadenUsers { get; set; }
 
         [JsonProperty("growUsers")]
-        public int GrowUsers { get; set; }
+        public int? GrowUsers { get; set; }
 
         [JsonProperty("sustainUsers")]
-        public int SustainUsers { get; set; }
+        public int? SustainUsers { get; set; }
 
         [JsonProperty("advocateUsers")]
-        public int AdvocateUsers { get; set; }
+        public int? AdvocateUsers { get; set; }
 
         [JsonProperty("reviewUsers")]
-        public int ReviewUsers { get; set; }
+        public int? ReviewUsers { get; set; }
 
         [JsonProperty("excludedUsers")]
-        public int ExcludedUsers { get; set; }
+        public int? ExcludedUsers { get; set; }
 
         /// <summary>
         /// Absolute number of seats with an actionable opportunity, used for sorting. Large teams with
         /// moderate gaps must outrank tiny teams with terrible percentages.
         /// </summary>
         [JsonProperty("opportunityUsers")]
-        public int OpportunityUsers { get; set; }
+        public int? OpportunityUsers { get; set; }
     }
 
     /// <summary>
@@ -1211,6 +1211,9 @@ namespace Common.Entities.CopilotAdoption
 
         [JsonIgnore]
         internal int CoworkAgentUplifts { get; set; }
+
+        [JsonIgnore]
+        internal int CoworkCoordinationPeople { get; set; }
 
         /// <summary>Every Cowork tier with its population, in report order.</summary>
         [JsonProperty("coworkTiers")]

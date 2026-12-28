@@ -118,9 +118,9 @@ namespace Web.AnalyticsWeb.Models.Dlp
                 FromUtc = FromUtc,
                 ToUtc = ToUtc,
                 Interactions = Interactions,
-                Jailbreak = Jailbreak.WithoutFewPeople(minimumPeople),
-                Xpia = Xpia.WithoutFewPeople(minimumPeople),
-                SensitivityLabels = SensitivityLabels.WithoutFewPeople(minimumPeople),
+                Jailbreak = Jailbreak.WithoutFewPeople(minimumPeople, Interactions),
+                Xpia = Xpia.WithoutFewPeople(minimumPeople, Interactions, SensitivityLabels.InteractionsWithResources),
+                SensitivityLabels = SensitivityLabels.WithoutFewPeople(minimumPeople, Interactions),
                 InteractionsWithModel = fewWithModel ? null : InteractionsWithModel,
                 Models = fewWithModel ? new List<DlpGovernanceMixRow>() : Models,
                 InteractionsWithPlugin = fewWithPlugin ? null : InteractionsWithPlugin,
@@ -134,7 +134,7 @@ namespace Web.AnalyticsWeb.Models.Dlp
     {
         /// <summary>
         /// The numerator: interactions on which the flag was reported TRUE at least once. Null for a reader without See PII
-        /// when fewer than five people had one: "somebody was flagged" is all they are told.
+        /// when the flagged or unflagged count would reveal a small group's activity.
         /// </summary>
         [JsonProperty("flaggedInteractions")]
         public long? FlaggedInteractions { get; set; } = 0;
@@ -142,6 +142,9 @@ namespace Web.AnalyticsWeb.Models.Dlp
         /// <summary>Distinct people behind each count. Only decide what a reader is shown; internal, so never sent.</summary>
         internal long FlaggedPeople { get; set; }
         internal long ReportedPeople { get; set; }
+        internal long CleanPeople { get; set; }
+        internal long UnknownPeople { get; set; }
+        internal long ResourceUnknownPeople { get; set; }
 
         /// <summary>
         /// The denominator: interactions on which the flag was reported at all, true or false. An interaction
@@ -161,10 +164,15 @@ namespace Web.AnalyticsWeb.Models.Dlp
 
         internal static DlpGovernanceRate WithheldRate() => new DlpGovernanceRate { FlaggedInteractions = null, ReportedInteractions = null };
 
-        internal DlpGovernanceRate WithoutFewPeople(int minimumPeople)
+        internal DlpGovernanceRate WithoutFewPeople(int minimumPeople, long? interactions, long? withResources = null)
         {
-            if (DlpGovernanceMaths.IsFew(ReportedInteractions, ReportedPeople, minimumPeople)) return WithheldRate();
+            // Both the window and, for XPIA, resource coverage can give away an unreported count.
+            if (DlpGovernanceMaths.IsFew(ReportedInteractions, ReportedPeople, minimumPeople)
+                || DlpGovernanceMaths.IsFew(interactions - ReportedInteractions, UnknownPeople, minimumPeople)
+                || DlpGovernanceMaths.IsFew(withResources - ReportedInteractions, ResourceUnknownPeople, minimumPeople))
+                return WithheldRate();
             return DlpGovernanceMaths.IsFew(FlaggedInteractions, FlaggedPeople, minimumPeople)
+                || DlpGovernanceMaths.IsFew(ReportedInteractions - FlaggedInteractions, CleanPeople, minimumPeople)
                 ? new DlpGovernanceRate { FlaggedInteractions = null, ReportedInteractions = ReportedInteractions }
                 : this;
         }
@@ -180,14 +188,15 @@ namespace Web.AnalyticsWeb.Models.Dlp
     public class DlpGovernanceLabelShare
     {
         /// <summary>
-        /// Resources Copilot used that carried a sensitivity label. Null for a reader without See PII when fewer than five
-        /// people used one.
+        /// Resources Copilot used that carried a sensitivity label. Null when either side of the split is withheld.
         /// </summary>
         [JsonProperty("labelledResources")]
         public long? LabelledResources { get; set; } = 0;
 
         /// <summary>Distinct people behind the labelled resources, and behind all of them; internal, so never sent.</summary>
         internal long LabelledPeople { get; set; }
+        internal long UnlabelledPeople { get; set; }
+        internal long WithoutResourcePeople { get; set; }
         internal long People { get; set; }
 
         /// <summary>The denominator: every resource Copilot used, counted once per interaction.</summary>
@@ -207,12 +216,16 @@ namespace Web.AnalyticsWeb.Models.Dlp
         internal static DlpGovernanceLabelShare WithheldShare() =>
             new DlpGovernanceLabelShare { LabelledResources = null, Resources = null, InteractionsWithResources = null };
 
-        internal DlpGovernanceLabelShare WithoutFewPeople(int minimumPeople)
+        internal DlpGovernanceLabelShare WithoutFewPeople(int minimumPeople, long? interactions)
         {
             if (DlpGovernanceMaths.IsFew(InteractionsWithResources, People, minimumPeople)) return WithheldShare();
-            return DlpGovernanceMaths.IsFew(LabelledResources, LabelledPeople, minimumPeople)
-                ? new DlpGovernanceLabelShare { LabelledResources = null, Resources = Resources, InteractionsWithResources = InteractionsWithResources }
-                : this;
+            var copy = (DlpGovernanceLabelShare)MemberwiseClone();
+            if (DlpGovernanceMaths.IsFew(LabelledResources, LabelledPeople, minimumPeople)
+                || DlpGovernanceMaths.IsFew(Resources - LabelledResources, UnlabelledPeople, minimumPeople))
+                copy.LabelledResources = null;
+            if (DlpGovernanceMaths.IsFew(interactions - InteractionsWithResources, WithoutResourcePeople, minimumPeople))
+                copy.InteractionsWithResources = null;
+            return copy;
         }
     }
 

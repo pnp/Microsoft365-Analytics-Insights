@@ -265,7 +265,7 @@ export default function EmailDomainPanel({
                   <>
                     <td className={`${table.td} ${table.tdNumeric}`}>{formatCount(row.licensedUsers ?? 0)}</td>
                     <td className={`${table.td} ${table.tdNumeric}`}>{formatCount(row.activeUsers ?? 0)}</td>
-                    <td className={`${table.td} ${table.tdNumeric}`}>{formatCount(row.habitualUsers ?? 0)}</td>
+                    <td className={`${table.td} ${table.tdNumeric}`}>{row.habitualUsers === null ? <FewPeopleDash /> : formatCount(row.habitualUsers)}</td>
                     <td className={table.td}>
                       {hasSeats ? (
                         <div className={table.scoreCell}>
@@ -302,7 +302,7 @@ export default function EmailDomainPanel({
                       )}
                     </td>
                     <td className={`${table.td} ${table.tdNumeric}`}>
-                      {hasSeats ? formatCount(row.reclaimableSeats ?? 0) : NO_VALUE}
+                      {hasSeats ? row.reclaimableSeats === null ? <FewPeopleDash /> : formatCount(row.reclaimableSeats) : NO_VALUE}
                     </td>
                     <td className={`${table.td} ${table.tdNumeric}`}>
                       {!hasSeats
