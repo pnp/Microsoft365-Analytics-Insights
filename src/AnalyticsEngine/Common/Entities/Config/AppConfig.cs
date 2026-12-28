@@ -130,7 +130,6 @@ namespace Common.Entities.Config
             this.CopilotCostConnectionEnabled = ParseCopilotCostConnectionEnabled(
                 ConfigurationManager.AppSettings.Get(CopilotCostConnectionEnabledSettingName));
 
-            this.StatsApiSecret = ConfigurationManager.AppSettings.Get("StatsApiSecret");
             this.StatsApiUrl = ConfigurationManager.AppSettings.Get("StatsApiUrl");
 
             var metadataRefreshMinutes = ConfigurationManager.AppSettings.Get("MetadataRefreshMinutes");
@@ -578,7 +577,6 @@ namespace Common.Entities.Config
             return bool.TryParse(value?.Trim(), out var enabled) && enabled;
         }
 
-        public string StatsApiSecret { get; set; } = null;
         public string StatsApiUrl { get; set; } = null;
 
         public AppConnectionStrings ConnectionStrings { get; set; } = null;

@@ -46,6 +46,7 @@ export function buildParameters(rawInfraParameters, tenantId) {
   }
 
   const merged = {
+    telemetryRolloutUtc: '',
     enablePlatformDiagnostics: false,
     historyAlertActionGroupId: '',
     historyDataUsageThresholdGiB: 0,

@@ -86,9 +86,9 @@ the reference to the project that actually needs it rather than relaxing the rul
 
 `build-packages.yml` gives a secret only to the step that uses it:
 
-* `STATSAPISECRET` and `STATSAPIURL` go to the Office 365 importer's *Configure packages* step, which
-  writes them into that importer's `App.Release.config` for the usage-stats upload. No other package's
-  release config takes a secret.
+* `STATSAPIURL` goes to the Office 365 importer's *Configure packages* step, which writes
+  only the upload endpoint into `App.Release.config`. Each installation creates its own signing
+  key at runtime. No shared telemetry credential belongs in the package.
 * `PFX_BASE64` and `PFX_KEY` go to *Sign and verify installer with PFX*, which runs only for
   the installer in signed builds using the existing PFX provider.
 * When Artifact Signing is selected, the signing credentials and profile settings go only to

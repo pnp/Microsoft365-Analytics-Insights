@@ -65,6 +65,7 @@ internal sealed class TelemetryWebAppFactory : WebApplicationFactory<Program>
             ["ASPNETCORE_ENVIRONMENT"] = "Testing",
 
             ["TelemetrySecret"] = SharedSecret,
+            ["TelemetryRolloutUtc"] = DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture),
 
             // WebAppConfig treats these as required and refuses to construct without them.
             // Nothing ever connects: all store interfaces are replaced in ConfigureTestServices.

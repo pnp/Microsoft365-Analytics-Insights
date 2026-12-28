@@ -188,6 +188,9 @@ namespace Common.Entities.State
         /// <summary>Encrypted MSAL cache for the tenant-wide delegated Copilot Studio billing connection.</summary>
         public const string AgentCostDelegatedAuth = "AgentCostDelegatedAuth";
 
+        /// <summary>Protected per-installation signing key for anonymous usage reporting.</summary>
+        public const string TelemetrySigning = "TelemetrySigning";
+
         /// <summary>Azure AI Language results for Teams messages, kept for a day so the same text is not analysed twice.</summary>
         public const string CognitiveCache = "CognitiveCache";
 

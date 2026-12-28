@@ -52,9 +52,12 @@ param historyDataUsageThresholdGiB int = 0
 ])
 param historyPartitionStatisticsMode string = 'Off'
 
-@description('Signed-upload shared secret. This value is stored in Key Vault.')
+@description('Original UTC rollout instant (yyyy-MM-ddTHH:mm:ssZ). Empty disables legacy uploads.')
+param telemetryRolloutUtc string = ''
+
+@description('Legacy verifier only. Required during the 90-day transition; stored in Key Vault.')
 @secure()
-param telemetrySecret string
+param telemetrySecret string = ''
 
 @description('Optional additional resource tags.')
 param tags object = {}
@@ -87,6 +90,7 @@ module telemetryResources './resources.bicep' = {
     historyAlertActionGroupId: historyAlertActionGroupId
     historyDataUsageThresholdGiB: historyDataUsageThresholdGiB
     historyPartitionStatisticsMode: historyPartitionStatisticsMode
+    telemetryRolloutUtc: telemetryRolloutUtc
     telemetrySecret: telemetrySecret
     tags: union(defaultTags, tags)
   }

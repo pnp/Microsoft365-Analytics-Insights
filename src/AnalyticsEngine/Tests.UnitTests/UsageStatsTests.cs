@@ -1,5 +1,6 @@
 using Common.Entities;
 using Common.Entities.Installer;
+using Common.Entities.State;
 using DataUtils;
 using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -25,9 +26,8 @@ namespace Tests.UnitTests
         [TestMethod]
         public async Task UsageStatsReporterFakeAdaptorTest()
         {
-            var tenantId = Guid.NewGuid();
             var logger = AnalyticsLogger.ConsoleOnlyTracer();
-            var r = new UsageStatsManager(new ShittyUsageStatsReporterAdaptor(logger, tenantId),
+            var r = new UsageStatsManager(new ShittyUsageStatsReporterAdaptor(logger),
                 new ShittyDatesLoader(logger), new FakeStatsUploader(logger, true), logger);
 
 
@@ -47,14 +47,13 @@ namespace Tests.UnitTests
         [TestMethod]
         public async Task UsageStatsReporterRealTests()
         {
-            var tenantId = Guid.NewGuid();
             var logger = AnalyticsLogger.ConsoleOnlyTracer();
             using (var db = new AnalyticsEntitiesContext())
             {
                 // Fake "last uploaded". Also test the round trip through the persisted loader - the production
                 // class, over an in-memory state store so the test needs no Azure Storage.
                 var randoDate = DateTime.UtcNow.AddYears(-12);
-                var sqlStatsAdaptor = new SqlUsageStatsBuilder(db, logger, tenantId);
+                var sqlStatsAdaptor = new SqlUsageStatsBuilder(db, logger);
                 var statsDatesAdaptor = new PersistedStatsDatesLoader(new Common.Entities.State.InMemoryKeyValueStore());
 
                 await statsDatesAdaptor.RegisterLastUploadDt(randoDate);
@@ -130,9 +129,9 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
                 var handler = new StubHandler(HttpStatusCode.OK);
                 using (var db = new AnalyticsEntitiesContext(scratch.ConnectionString, true, false))
                 using (var client = new HttpClient(handler))
-                using (var uploader = new WebApiStatsUploader("https://stats.example/", "test-secret", logger, client))
                 {
-                    var builder = new SqlUsageStatsBuilder(db, logger, Guid.Empty);
+                    var uploader = TestUploader(client);
+                    var builder = new SqlUsageStatsBuilder(db, logger);
                     await uploader.UploadToServer(await builder.LoadUsageStatsModel(new BaseSolutionInstallConfig()));
 
                     var report = JsonConvert.DeserializeObject<TelemetryPayload>(handler.RequestBody).StatsModel;
@@ -152,27 +151,6 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
         [TestMethod]
         public void AnonUsageStatsModelTests()
         {
-            var tenantId = Guid.NewGuid();
-
-            // The anon client id used to be an unsalted SHA-256 of the tenant id, which made it
-            // reversible: Entra tenant GUIDs are publicly discoverable, so anyone holding the
-            // telemetry could hash a list of candidate tenants and identify every reporting client.
-            // It is now RANDOM, and stability comes from carrying the previous report's id forward
-            // rather than from re-deriving it. See AnonUsageStatsModelLoader.ResolveAnonClientId, and
-            // AnonAdoptionStatsTests for the rotation rules.
-            var statsModel1 = AnonUsageStatsModelLoader.Load(tenantId, null);
-            var statsModel2 = AnonUsageStatsModelLoader.Load(tenantId, null);
-
-            Assert.IsNotNull(statsModel1.AnonClientId);
-            Assert.AreNotEqual(statsModel1.AnonClientId, statsModel2.AnonClientId,
-                "Without a previous report to carry forward, each id must be newly random - not derived from the tenant.");
-            Assert.AreNotEqual(AnonUsageStatsModelLoader.LegacyAnonClientId(tenantId), statsModel1.AnonClientId,
-                "The id must not be derivable from the tenant id.");
-
-            // Stability across reports comes from the stored previous id.
-            var carriedForward = AnonUsageStatsModelLoader.Load(tenantId, null, statsModel1.AnonClientId);
-            Assert.AreEqual(statsModel1.AnonClientId, carriedForward.AnonClientId);
-
             var m1 = new AnonUsageStatsModel()
             {
                 AnonClientId = "123",
@@ -202,11 +180,8 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
         {
             const string SECRET = "Test123";
 
-            var tenantId = Guid.NewGuid();
-
-            var statsModel1 = AnonUsageStatsModelLoader.Load(tenantId, null);
-            Thread.Sleep(10); // Make sure there's difference between generated dates
-            var statsModel2 = AnonUsageStatsModelLoader.Load(tenantId, null);
+            var statsModel1 = new AnonUsageStatsModel { Generated = DateTime.UtcNow };
+            var statsModel2 = new AnonUsageStatsModel { Generated = statsModel1.Generated.Value.AddMinutes(1) };
 
             Assert.AreNotEqual(statsModel1.Generated, statsModel2.Generated);
 
@@ -267,16 +242,15 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
             // invocations (simulating two import cycles) should let the first through and
             // suppress the second via MIN_WAIT.
             var logger = AnalyticsLogger.ConsoleOnlyTracer();
-            var tenantId = Guid.NewGuid();
             var uploader = new FakeStatsUploader(logger, false);
 
             // Single shared loader, mirroring Program.cs hoisting it outside the loop.
             var sharedLoader = new InMemoryStatsDatesLoader();
 
-            var mgr1 = new UsageStatsManager(new AlwaysWorksUsageStatsBuilder(logger, tenantId), sharedLoader, uploader, logger);
+            var mgr1 = new UsageStatsManager(new AlwaysWorksUsageStatsBuilder(logger), sharedLoader, uploader, logger);
             Assert.IsTrue(await mgr1.ProcessAndUploadStats(), "First cycle should upload.");
 
-            var mgr2 = new UsageStatsManager(new AlwaysWorksUsageStatsBuilder(logger, tenantId), sharedLoader, uploader, logger);
+            var mgr2 = new UsageStatsManager(new AlwaysWorksUsageStatsBuilder(logger), sharedLoader, uploader, logger);
             Assert.IsFalse(await mgr2.ProcessAndUploadStats(), "Second cycle (same loader) must be throttled by cycle 1's RegisterLastUploadDt.");
         }
 
@@ -288,11 +262,10 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
             // must NOT call the uploader, and ProcessAndUploadStats must return false so the
             // caller knows no upload happened.
             var logger = AnalyticsLogger.ConsoleOnlyTracer();
-            var tenantId = Guid.NewGuid();
             var loader = new InMemoryStatsDatesLoader();
             var uploader = new CountingStatsUploader();
 
-            var builder = new AlwaysWorksUsageStatsBuilder(logger, tenantId, allowTelemetry: false);
+            var builder = new AlwaysWorksUsageStatsBuilder(logger, allowTelemetry: false);
             var mgr = new UsageStatsManager(builder, loader, uploader, logger);
 
             var result = await mgr.ProcessAndUploadStats();
@@ -325,7 +298,7 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
                 var logger = AnalyticsLogger.ConsoleOnlyTracer();
                 using (var db = new AnalyticsEntitiesContext(scratch.ConnectionString, true, false))
                 {
-                    var builder = new SqlUsageStatsBuilder(db, logger, Guid.Empty);
+                    var builder = new SqlUsageStatsBuilder(db, logger);
                     Assert.IsFalse((await builder.GetLastAppliedSolutionConfig()).AllowTelemetry,
                         "The opt-out was saved last, so it wins over a configuration with a later local time.");
 
@@ -343,28 +316,23 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
                 $"INSERT INTO dbo.sys_configs (config_json, date_applied) VALUES (N'{json.Replace("'", "''")}', '{localTime:yyyy-MM-ddTHH:mm:ss}');");
         }
 
-        [TestMethod]
-        public async Task WebApiStatsUploader_BlankConfig_ThrowsInvalidOperationException()
+        private static WebApiStatsUploader TestUploader(HttpClient client, InMemoryKeyValueStore store = null,
+            string url = "https://stats.example/", string credential = "synthetic-runtime-credential")
         {
-            // The uploader contract is "no URL or no secret = configuration error, throw". This is
-            // by design: UsageStatsManager.ProcessAndFailSilently catches the throw and logs a
-            // warning, but no upload happens. Pin both halves of that contract.
-            var logger = AnalyticsLogger.ConsoleOnlyTracer();
-            var model = AnonUsageStatsModelLoader.Load(Guid.NewGuid(), null);
+            var key = new TelemetrySigningKey(store ?? new InMemoryKeyValueStore(),
+                () => Task.FromResult(new AgentCostTokenProtection(credential, purpose: "AnalyticsState.TelemetrySigning.v2")));
+            return new WebApiStatsUploader(url, key, AnalyticsLogger.ConsoleOnlyTracer(), client);
+        }
 
-            using (var uploader = new WebApiStatsUploader(string.Empty, string.Empty, logger))
-            {
-                await Assert.ThrowsExceptionAsync<InvalidOperationException>(
-                    async () => await uploader.UploadToServer(model),
-                    "Empty URL + empty secret must throw — caller (ProcessAndFailSilently) relies on this to skip uploading when the operator hasn't configured StatsApiUrl/StatsApiSecret.");
-            }
-
-            using (var uploader = new WebApiStatsUploader("https://stats.example/", string.Empty, logger))
-            {
-                await Assert.ThrowsExceptionAsync<InvalidOperationException>(
-                    async () => await uploader.UploadToServer(model),
-                    "Empty secret alone must also throw — half-configured uploader is treated as misconfigured.");
-            }
+        [DataTestMethod]
+        [DataRow("")]
+        [DataRow("http://stats.example/")]
+        public async Task WebApiStatsUploader_InvalidUrl_ThrowsBeforeOpeningKey(string url)
+        {
+            var store = new InMemoryKeyValueStore();
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(
+                () => TestUploader(null, store, url).UploadToServer(new AnonUsageStatsModel()));
+            Assert.IsNull(await store.GetStringAsync(TelemetrySigningKey.Row));
         }
 
         [TestMethod]
@@ -374,13 +342,9 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
             // importer's main loop calls ProcessAndFailSilently exactly so transient/config
             // failures in telemetry never break the import cycle.
             var logger = AnalyticsLogger.ConsoleOnlyTracer();
-            var tenantId = Guid.NewGuid();
-            using (var uploader = new WebApiStatsUploader(string.Empty, string.Empty, logger))
-            {
-                var mgr = new UsageStatsManager(new AlwaysWorksUsageStatsBuilder(logger, tenantId), new InMemoryStatsDatesLoader(), uploader, logger);
-                var result = await mgr.ProcessAndFailSilently();
-                Assert.IsFalse(result, "ProcessAndFailSilently must report failure but not throw when the uploader is misconfigured.");
-            }
+            var mgr = new UsageStatsManager(new AlwaysWorksUsageStatsBuilder(logger), new InMemoryStatsDatesLoader(),
+                TestUploader(null, url: ""), logger);
+            Assert.IsFalse(await mgr.ProcessAndFailSilently());
         }
 
         /// <summary>
@@ -390,29 +354,64 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
         [TestMethod]
         public async Task WebApiStatsUploader_ServerRejectsUpload_Throws()
         {
-            var logger = AnalyticsLogger.ConsoleOnlyTracer();
-            var model = AnonUsageStatsModelLoader.Load(Guid.NewGuid(), null);
-
             using (var client = new HttpClient(new StubHandler(HttpStatusCode.InternalServerError)))
-            using (var uploader = new WebApiStatsUploader("https://stats.example/", "shared-secret", logger, client))
             {
                 await Assert.ThrowsExceptionAsync<HttpRequestException>(
-                    async () => await uploader.UploadToServer(model),
+                    async () => await TestUploader(client).UploadToServer(new AnonUsageStatsModel()),
                     "A non-2xx response must throw so the caller does not register a successful upload.");
             }
         }
 
         [TestMethod]
-        public async Task WebApiStatsUploader_ServerAcceptsUpload_DoesNotThrow()
+        public async Task TelemetrySigningKey_MissingStorage_DoesNotCreateEphemeralIdentity()
         {
-            var logger = AnalyticsLogger.ConsoleOnlyTracer();
-            var model = AnonUsageStatsModelLoader.Load(Guid.NewGuid(), null);
+            var missing = new TelemetrySigningKey(null, () => throw new AssertFailedException("No credential access expected."));
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => missing.OpenAsync());
+        }
 
-            using (var client = new HttpClient(new StubHandler(HttpStatusCode.OK)))
-            using (var uploader = new WebApiStatsUploader("https://stats.example/", "shared-secret", logger, client))
+        [TestMethod]
+        public async Task WebApiStatsUploader_RedeployUsesProtectedKey_MissingKeyStartsNewIdentity()
+        {
+            var store = new InMemoryKeyValueStore();
+            var handler = new StubHandler(HttpStatusCode.OK);
+            using (var client = new HttpClient(handler))
             {
-                await uploader.UploadToServer(model);
+                var model = new AnonUsageStatsModel { AnonClientId = Guid.Empty.ToString("N") };
+                await TestUploader(client, store).UploadToServer(model);
+                var id = model.AnonClientId;
+                StringAssert.StartsWith(id, "v2-");
+                Assert.AreEqual(DateTimeKind.Utc, model.Generated.Value.Kind);
+                Assert.IsTrue(handler.ValidProof);
+                Assert.IsFalse(handler.RequestBody.Contains("Secret"));
+                Assert.IsFalse(handler.RequestBody.Contains(Guid.Empty.ToString("N")));
+                var envelope = await store.GetStringAsync(TelemetrySigningKey.Row);
+                StringAssert.Contains(envelope, "Ciphertext");
+                Assert.IsFalse(handler.RequestBody.Contains("Ciphertext"));
+                Assert.IsFalse(handler.RequestBody.Contains("synthetic-runtime-credential"));
+
+                await TestUploader(client, store).UploadToServer(model);
+                Assert.AreEqual(id, model.AnonClientId);
+                await Assert.ThrowsExceptionAsync<InvalidOperationException>(() =>
+                    TestUploader(client, store, credential: "different-credential").UploadToServer(model));
+                Assert.AreEqual(envelope, await store.GetStringAsync(TelemetrySigningKey.Row));
+                await store.DeleteAsync(TelemetrySigningKey.Row);
+                await TestUploader(client, store).UploadToServer(model);
+                Assert.AreNotEqual(id, model.AnonClientId);
+                Assert.IsFalse(handler.RequestBody.Contains(id));
             }
+        }
+
+        [TestMethod]
+        public async Task WebApiStatsUploader_ConcurrentFirstStartUsesOneIdentity()
+        {
+            var store = new InMemoryKeyValueStore();
+            var reports = new[] { new AnonUsageStatsModel(), new AnonUsageStatsModel() };
+            await Task.WhenAll(reports.Select(report => Task.Run(async () =>
+            {
+                using (var client = new HttpClient(new StubHandler(HttpStatusCode.OK)))
+                    await TestUploader(client, store).UploadToServer(report);
+            })));
+            Assert.AreEqual(reports[0].AnonClientId, reports[1].AnonClientId);
         }
 
         [TestMethod]
@@ -421,28 +420,15 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
             // The MIN_WAIT throttle must only advance on a genuinely successful upload, otherwise a
             // server-side outage costs a full day of telemetry per failure.
             var logger = AnalyticsLogger.ConsoleOnlyTracer();
-            var tenantId = Guid.NewGuid();
             var loader = new InMemoryStatsDatesLoader();
 
             using (var client = new HttpClient(new StubHandler(HttpStatusCode.InternalServerError)))
-            using (var uploader = new WebApiStatsUploader("https://stats.example/", "shared-secret", logger, client))
             {
-                var mgr = new UsageStatsManager(new AlwaysWorksUsageStatsBuilder(logger, tenantId), loader, uploader, logger);
+                var mgr = new UsageStatsManager(new AlwaysWorksUsageStatsBuilder(logger), loader, TestUploader(client), logger);
 
                 Assert.IsFalse(await mgr.ProcessAndFailSilently(), "A rejected upload must be reported as a failure.");
                 Assert.IsNull(await loader.GetLastUploadDt(), "A rejected upload must not register a last-upload date, so the next cycle retries.");
             }
-        }
-
-        /// <summary>Issue #206 (4): timestamps that feed the payload signature / document id must be UTC.</summary>
-        [TestMethod]
-        public void AnonUsageStatsModelLoader_GeneratedIsUtc()
-        {
-            var model = AnonUsageStatsModelLoader.Load(Guid.NewGuid(), null);
-
-            Assert.IsTrue(model.Generated.HasValue);
-            Assert.AreEqual(DateTimeKind.Utc, model.Generated.Value.Kind, "Generated must be UTC - it feeds the payload signature and the server-side document id.");
-            Assert.IsTrue(Math.Abs((DateTime.UtcNow - model.Generated.Value).TotalMinutes) < 5);
         }
 
         /// <summary>
@@ -485,7 +471,7 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
                     var collector = new AdoptionStatsCollector(analysis, cadence, new EmbeddedCsvSkuAllowList(),
                         new ImportTaskSettings { GraphUsersMetadata = true, Copilot = true }, logger);
                     var uploader = new RecordingStatsUploader { FailuresRemaining = 1 };
-                    var manager = new UsageStatsManager(new SqlUsageStatsBuilder(db, logger, Guid.NewGuid(), collector),
+                    var manager = new UsageStatsManager(new SqlUsageStatsBuilder(db, logger, collector),
                         new InMemoryStatsDatesLoader(), uploader, logger);
 
                     Assert.IsFalse(await manager.ProcessAndFailSilently(), "The first upload is rejected.");
@@ -553,10 +539,15 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
             private readonly HttpStatusCode _status;
             public StubHandler(HttpStatusCode status) { _status = status; }
             public string RequestBody { get; private set; }
+            public bool ValidProof { get; private set; }
 
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 RequestBody = await request.Content.ReadAsStringAsync();
+                var model = JsonConvert.DeserializeObject<TelemetryPayload>(RequestBody).StatsModel;
+                ValidProof = SignedTelemetry.Verify(model.AnonClientId, await request.Content.ReadAsByteArrayAsync(),
+                    request.Headers.GetValues(SignedTelemetry.KeyHeader).Single(),
+                    request.Headers.GetValues(SignedTelemetry.SignatureHeader).Single());
                 return new HttpResponseMessage(_status) { RequestMessage = request };
             }
         }
@@ -568,7 +559,7 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
     {
         private readonly bool _allowTelemetry;
 
-        public AlwaysWorksUsageStatsBuilder(ILogger logger, Guid tenantId, bool allowTelemetry = true) : base(logger, tenantId)
+        public AlwaysWorksUsageStatsBuilder(ILogger logger, bool allowTelemetry = true) : base(logger)
         {
             _allowTelemetry = allowTelemetry;
         }
@@ -577,7 +568,7 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
             => Task.FromResult(new BaseSolutionInstallConfig { AllowTelemetry = _allowTelemetry });
 
         public override Task<AnonUsageStatsModel> LoadUsageStatsModel(BaseSolutionInstallConfig lastSettings)
-            => Task.FromResult(AnonUsageStatsModelLoader.Load(_tenantId, lastSettings));
+            => Task.FromResult(new AnonUsageStatsModel());
 
         public override Task SaveUsageStatsModelToDatabase(AnonUsageStatsModel latestStats) => Task.CompletedTask;
     }
@@ -641,7 +632,7 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
         private bool _crashLoadUsageStatsModel = true;
         private bool _crashSaveUsageStatsModelToDatabase = true;
 
-        public ShittyUsageStatsReporterAdaptor(ILogger logger, Guid tenantId) : base(logger, tenantId)
+        public ShittyUsageStatsReporterAdaptor(ILogger logger) : base(logger)
         {
         }
 
@@ -666,7 +657,7 @@ CREATE TABLE dbo.SYS_CONFIGS (id int NOT NULL PRIMARY KEY);
             }
             _logger.LogInformation($"{UsageStatsManager.LOG_PREFIX}pretend generated latest stats");
 
-            return Task.FromResult(AnonUsageStatsModelLoader.Load(_tenantId, lastSettings));
+            return Task.FromResult(new AnonUsageStatsModel());
         }
 
 

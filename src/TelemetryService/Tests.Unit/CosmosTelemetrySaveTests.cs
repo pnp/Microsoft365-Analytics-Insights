@@ -17,9 +17,9 @@ public class CosmosTelemetrySaveTests
         var store = new CosmosTelemetrySaveAdaptor(client, new StorageConfig());
         var report = TestData.Client("contoso-install", new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc));
 
-        await store.SaveOrUpdate(report);
+        Assert.IsTrue(await store.SaveOrUpdate(report, null));
 
-        CollectionAssert.AreEqual(new[] { "history", "current" }, gateway.Writes.Select(w => w.Container).ToArray());
+        CollectionAssert.AreEqual(new[] { "current", "history" }, gateway.Writes.Select(w => w.Container).ToArray());
         foreach (var write in gateway.Writes)
         {
             Assert.IsTrue(write.Body.TryGetProperty("AnonClientId", out var clientId),
@@ -27,9 +27,19 @@ public class CosmosTelemetrySaveTests
             Assert.AreEqual(report.AnonClientId, clientId.GetString());
             CollectionAssert.AreEqual(new[] { report.AnonClientId }, JsonSerializer.Deserialize<string[]>(write.PartitionKey));
         }
-        var history = gateway.Writes[0].Body;
+        var history = gateway.Writes[1].Body;
         Assert.AreEqual($"{report.AnonClientId}-{report.Generated!.Value.Ticks}", history.GetProperty("id").GetString());
         Assert.AreEqual(report.AnonClientId, history.GetProperty("Update").GetProperty("AnonClientId").GetString());
+
+        // Even a second instance whose current read missed this write must not upsert the replay.
+        var restarted = new CosmosTelemetrySaveAdaptor(client, new StorageConfig());
+        Assert.IsFalse(await restarted.SaveOrUpdate(report, null));
+        Assert.HasCount(2, gateway.Writes);
+
+        var update = TestData.Client(report.AnonClientId, report.Generated.Value.AddDays(1));
+        Assert.IsTrue(await store.SaveOrUpdate(update, "\"1\""));
+        Assert.IsFalse(await restarted.SaveOrUpdate(update, "\"1\""));
+        Assert.HasCount(4, gateway.Writes, "The conditional-write loser must not append history.");
     }
 
     [TestMethod]
@@ -81,11 +91,18 @@ public class CosmosTelemetrySaveTests
                     {"id":"{{{container}}}","_rid":"kAAAALxJAAA=","partitionKey":{"paths":["/AnonClientId"],"kind":"Hash","version":2}}
                     """);
             }
-            if (request.Method == HttpMethod.Post && path is ["dbs", "telemetry", "colls", var target, "docs"])
+            if ((request.Method == HttpMethod.Post || request.Method == HttpMethod.Put)
+                && path is ["dbs", "telemetry", "colls", var target, "docs", ..])
             {
                 var body = await request.Content!.ReadAsStringAsync(cancellationToken);
                 using var document = JsonDocument.Parse(body);
                 var partitionKey = request.Headers.GetValues("x-ms-documentdb-partitionkey").Single();
+                var version = Writes.Count(w => w.Container == target
+                    && w.Body.GetProperty("id").GetString() == document.RootElement.GetProperty("id").GetString());
+                if (request.Method == HttpMethod.Put && request.Headers.IfMatch.ToString() != $"\"{version}\"")
+                    return new HttpResponseMessage(HttpStatusCode.PreconditionFailed);
+                if (request.Method == HttpMethod.Post && version != 0 && !request.Headers.Contains("x-ms-documentdb-is-upsert"))
+                    return new HttpResponseMessage(HttpStatusCode.Conflict);
                 Writes.Add((target, partitionKey, document.RootElement.Clone()));
                 return Json(body);
             }

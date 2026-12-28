@@ -1,4 +1,5 @@
 ﻿using Microsoft.Azure.Cosmos;
+using System.Net;
 using UsageReporting;
 
 namespace Web.Storage
@@ -37,29 +38,38 @@ namespace Web.Storage
             _webAppConfig = webAppConfig;
         }
 
-        public async Task<AnonUsageStatsModel?> LoadCurrentRecordByClientId(AnonUsageStatsModel model)
+        public async Task<(AnonUsageStatsModel? Report, string? Version)> LoadCurrentRecordByClientId(AnonUsageStatsModel model)
         {
-            AnonUsageStatsModel? r = null;
             try
             {
                 var result = await _currentStatsContainer.ReadItemAsync<AnonUsageStatsModel>(model.AnonClientId, new PartitionKey(model.AnonClientId));
-                if (result != null && result.StatusCode == System.Net.HttpStatusCode.OK)
-                {
-                    r = result.Resource;
-                }
+                return (result.Resource, result.ETag);
             }
-            catch (CosmosException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+            catch (CosmosException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
             {
-                // Ignore
+                return (null, null);
             }
-
-            return r;
         }
-        public async Task SaveOrUpdate(AnonUsageStatsModel model)
+        public async Task<bool> SaveOrUpdate(AnonUsageStatsModel model, string? expectedVersion)
         {
-            var historicalUpdate = new PartitionedHistoricalUpdate(model);
-            await _historyStatsContainer.UpsertItemAsync(historicalUpdate, new PartitionKey(historicalUpdate.AnonClientId));
-            await _currentStatsContainer.UpsertItemAsync(model);
+            var partition = new PartitionKey(model.AnonClientId);
+            try
+            {
+                // Only the winner can advance the timestamp and append history. An out-of-date
+                // read on another instance cannot overwrite the winner or add a rejected report.
+                if (expectedVersion == null)
+                    await _currentStatsContainer.CreateItemAsync(model, partition);
+                else
+                    await _currentStatsContainer.ReplaceItemAsync(model, model.id, partition,
+                        new ItemRequestOptions { IfMatchEtag = expectedVersion });
+            }
+            catch (CosmosException ex) when (ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed)
+            {
+                // Replay or concurrent current update. The importer will build a fresh report next cycle.
+                return false;
+            }
+            await _historyStatsContainer.CreateItemAsync(new PartitionedHistoricalUpdate(model), partition);
+            return true;
         }
 
         private sealed class PartitionedHistoricalUpdate : HistoricalUpdate

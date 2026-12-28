@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using System.Text.Json;
 using UsageReporting;
 using Web.Auth;
 using Web.Config;
@@ -33,47 +34,70 @@ namespace Web
             _logger = logger;
         }
 
-        // Uploaders authenticate the payload itself with the shared signature. The endpoint is anonymous, so
-        // UploadLimits caps what one request may cost: its size, and how many one address may send.
+        private static readonly JsonSerializerOptions UploadJson = new(JsonSerializerDefaults.Web)
+        {
+            AllowDuplicateProperties = false,
+        };
+
+        // Read once: the signature covers the original UTF-8 bytes, not a re-serialised model.
         [HttpPost]
         [AllowAnonymous]
+        [Consumes("application/json")]
         [EnableRateLimiting(UploadLimits.RateLimitPolicy)]
         [RequestSizeLimit(UploadLimits.MaxRequestBodyBytes)]
-        public async Task<IActionResult> Post(TelemetryPayload payload)
+        public async Task<IActionResult> Post()
         {
-            if (string.IsNullOrEmpty(_configuration.TelemetrySecret))
+            using var stream = new MemoryStream();
+            var chunk = new byte[16384];
+            int count;
+            while ((count = await Request.Body.ReadAsync(chunk, HttpContext.RequestAborted)) > 0)
             {
-                throw new Exception("Server configuration error");
+                if (stream.Length + count > UploadLimits.MaxRequestBodyBytes)
+                    return StatusCode(StatusCodes.Status413PayloadTooLarge);
+                stream.Write(chunk, 0, count);
             }
+            var body = stream.ToArray();
+            TelemetryPayload? payload;
+            try { payload = JsonSerializer.Deserialize<TelemetryPayload>(body, UploadJson); }
+            catch (JsonException) { return BadRequest(); }
 
+            return await AcceptAsync(payload, body);
+        }
 
+        internal async Task<IActionResult> AcceptAsync(TelemetryPayload? payload, byte[]? body = null)
+        {
             if (payload?.StatsModel == null || !payload.StatsModel.IsValid
                 || !TelemetryReportLimits.Accepts(payload.StatsModel))
             {
                 return BadRequest();
             }
 
-            // A bcrypt hash names its own cost, so the caller's would decide how long verifying it takes. Only the
-            // exact shape importers send goes on to BCrypt - see UploadSignature.
-            if (!UploadSignature.IsWellFormed(payload.Secret))
-            {
-                // Logs the shape only, never the value. Seeing this for real importers would mean the client's
-                // signing (StringUtils.GetHashedStringWithSalt) has changed.
-                _logger.LogWarning(
-                    "Upload refused: its signature is not a cost-{WorkFactor} bcrypt hash of the form {Prefix}...",
-                    UploadSignature.WorkFactor, UploadSignature.Prefix);
+            var report = payload.StatsModel;
+            var now = DateTime.UtcNow;
+            var generated = report.Generated!.Value;
+            if (generated.Kind != DateTimeKind.Utc || (now - generated).Duration() > TimeSpan.FromMinutes(15))
                 return Unauthorized();
+
+            var headers = HttpContext?.Request.Headers;
+            if (report.UploadProtocolVersion == SignedTelemetry.Version)
+            {
+                if (body == null || payload.Secret != null || headers == null
+                    || !SignedTelemetry.Verify(report.AnonClientId, body,
+                        headers[SignedTelemetry.KeyHeader].ToString(), headers[SignedTelemetry.SignatureHeader].ToString()))
+                    return Unauthorized();
+            }
+            else
+            {
+                // Only old importers (no version, no detached proof, hexadecimal ID) can take this path.
+                if (report.UploadProtocolVersion != null || headers?.ContainsKey(SignedTelemetry.KeyHeader) == true
+                    || headers?.ContainsKey(SignedTelemetry.SignatureHeader) == true || !_configuration.AcceptsLegacy(now)
+                    || !UploadSignature.IsWellFormed(payload.Secret)
+                    || !report.IsValidSecretForThisObject(payload.Secret, _configuration.TelemetrySecret))
+                    return Unauthorized();
+                report.UploadProtocolVersion = 1;
             }
 
-            // Verify hash
-            if (!payload.StatsModel.IsValidSecretForThisObject(payload.Secret, _configuration.TelemetrySecret))
-            {
-                return Unauthorized();
-            }
-
-            await _statsSaveService.SaveOrUpdate(payload.StatsModel);
-
-            return Ok();
+            return await _statsSaveService.SaveOrUpdate(report) ? Ok() : Conflict();
         }
 
         [HttpGet("stats")]
@@ -97,7 +121,7 @@ namespace Web
         //
         // Every endpoint below is maintainer-only. This is the ONE place in the system where a real
         // organisation is tied to a reporting client, so it must never share the uploader's anonymous
-        // shared-secret path - unlike Post above, none of these may be [AllowAnonymous].
+        // upload path - unlike Post above, none of these may be [AllowAnonymous].
         //
         // Nothing here changes what clients upload. A customer is only identifiable because they chose
         // to tell us their id, which they find in their own importer logs.

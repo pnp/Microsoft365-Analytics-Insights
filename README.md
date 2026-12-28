@@ -134,13 +134,15 @@ Full breakdown: **[Architecture & costs](https://github.com/pnp/Microsoft365-Ana
 
 The Office 365 activity importer sends the project team an anonymous report about the deployment, at most once a day, so that we can see which builds and imports are in use and how large deployments get. The report contains:
 
-- a random ID generated for the installation, which isn't derived from your tenant;
+- an ID derived from a signing key generated for the installation, not from your tenant;
 - the build number, and which imports are switched on;
 - the schema and table names defined in the product's data model, with bucketed row counts and allocated sizes (under 1 MiB is reported as zero); customer-added tables are not included;
 - a count of records scored by Azure AI Language;
 - rounded or bucketed Copilot and licence adoption figures, with licences named only by Microsoft's published SKU part numbers. Figures that would describe too few people are withheld or rolled together.
 
 New reports do not send tenant, user or content identifiers: no tenant ID, people's names, email addresses, departments, agent names, URLs, prompts or other text from your tenant. Older versions could send custom database table names and unbucketed table volumes; upgrading changes future reports, not the history already collected.
+
+The importer signs the report locally and sends its public key and signature, not the private key or any sign-in credentials. Upgrading from legacy reporting or losing the protected key starts a new anonymous ID. Preserve the `AnalyticsState` signing row and runtime credential across redeployments. See the [90-day transition](src/TelemetryService/README.md#rolling-out-signed-uploads).
 
 **To turn it off**, untick **Allow anonymous usage reporting to help improve the product** in the installer's **Review & deploy** section, then deploy. The importer follows the configuration the installer last deployed, so unticking the box without deploying changes nothing. The [Telemetry service](https://github.com/pnp/Microsoft365-Analytics-Insights/wiki/Telemetry%20Service) page lists every field.
 

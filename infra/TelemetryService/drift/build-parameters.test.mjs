@@ -42,6 +42,13 @@ describe('buildParameters', () => {
     assert.deepEqual(built.parameters.telemetrySecret, { value: SECRET_PLACEHOLDER });
   });
 
+  test('does not invent or reset the legacy upload rollout date', () => {
+    assert.equal(buildParameters(SUPPLIED, TENANT).parameters.telemetryRolloutUtc.value, '');
+    const telemetryRolloutUtc = '2000-01-01T00:00:00Z';
+    const upgraded = JSON.stringify({ ...JSON.parse(SUPPLIED), telemetryRolloutUtc });
+    assert.equal(buildParameters(upgraded, TENANT).parameters.telemetryRolloutUtc.value, telemetryRolloutUtc);
+  });
+
   test('covers every non-secure parameter resources.bicep declares', () => {
     // Guards against a parameter being added to the template and the drift check silently failing
     // on every run afterwards.

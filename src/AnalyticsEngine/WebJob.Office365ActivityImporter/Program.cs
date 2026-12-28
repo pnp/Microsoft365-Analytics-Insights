@@ -281,6 +281,7 @@ namespace WebJob.Office365ActivityImporter
             // the stats endpoint). Both implementations are cheap to construct; the durable one opens
             // the runtime state table lazily, on first use.
             IStatsDatesLoader statsDatesLoader;
+            var statsUploader = new WebApiStatsUploader(configuredSettings, logger);
             var importScheduleStore = StateStore.TryOpen(configuredSettings, StatePartitions.ImportSchedule, logger);
             if (importScheduleStore != null)
             {
@@ -572,25 +573,16 @@ namespace WebJob.Office365ActivityImporter
                     messageTraceUploader.LogSummary(logger);
                 }
 
-                // Upload latest stats if not done recently. Re-enabled in this build after the
-                // Feb-2026 deprecation (commit 3485bd2) — the server endpoint is back online and we
-                // want telemetry from tenants on the latest release. The signing scheme on
-                // AnonUsageStatsModel deliberately matches the older importers so the server keeps
-                // accepting payloads from versions that pre-date this re-enable.
-                // statsDatesLoader is hoisted outside this loop so the in-memory fallback retains
-                // its "last uploaded" timestamp across cycles.
+                // The manager checks consent and cadence before the uploader opens its signing key.
                 HostRuntime.ThrowIfShutdownRequested();
                 using (var db = new AnalyticsEntitiesContext())
                 {
                     // Anonymised Copilot/licence adoption metrics ride along with the deployment stats.
                     // The collector (created once, above the loop) does its own availability and weekly-cadence
                     // gating and fails soft, so on most cycles this costs a single state-table read.
-                    var sqlUsageBuilder = new SqlUsageStatsBuilder(db, logger, configuredSettings.TenantGUID, adoptionStatsCollector);
-                    using (var statsUploader = new WebApiStatsUploader(configuredSettings.StatsApiUrl, configuredSettings.StatsApiSecret, logger))
-                    {
-                        var stats = new UsageStatsManager(sqlUsageBuilder, statsDatesLoader, statsUploader, logger);
-                        await stages.RunAsync(logger, "Stats", () => stats.ProcessAndFailSilently());
-                    }
+                    var sqlUsageBuilder = new SqlUsageStatsBuilder(db, logger, adoptionStatsCollector);
+                    var stats = new UsageStatsManager(sqlUsageBuilder, statsDatesLoader, statsUploader, logger);
+                    await stages.RunAsync(logger, "Stats", () => stats.ProcessAndFailSilently());
                 }
 
                 importCycleTelemetryScope.Dispose();

@@ -28,6 +28,18 @@ namespace Tests.UnitTests.InstallTests
             HealthMonitoring = new HealthMonitoringConfig { Enabled = false }
         };
 
+        [TestMethod]
+        public void OptionalUsageReporting_OnlyDescribesTheSigningStateAndEndpointWhenEnabled()
+        {
+            var config = MinimalConfig();
+            config.AllowTelemetry = true;
+            var check = DeploymentPrerequisites.Build(config).Requirements.Single(r => r.Id == "check-usage-reporting");
+            StringAssert.Contains(check.Scope, "StatsApiUrl");
+            StringAssert.Contains(check.AdminAction, "TelemetrySigning");
+            config.AllowTelemetry = false;
+            Assert.IsFalse(DeploymentPrerequisites.Build(config).Requirements.Any(r => r.Id == check.Id));
+        }
+
         [DataTestMethod]
         [DataRow(false, false)]
         [DataRow(true, false)]

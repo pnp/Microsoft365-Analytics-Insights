@@ -10,12 +10,9 @@ namespace WebJob.Office365ActivityImporter.Engine.StatsUploader
     public abstract class BaseUsageStatsBuilder
     {
         protected readonly ILogger _logger;
-        protected readonly Guid _tenantId;
-
-        protected BaseUsageStatsBuilder(ILogger logger, Guid tenantId)
+        protected BaseUsageStatsBuilder(ILogger logger)
         {
             _logger = logger;
-            _tenantId = tenantId;
         }
 
         public abstract Task<BaseSolutionInstallConfig> GetLastAppliedSolutionConfig();

@@ -17,17 +17,27 @@ internal sealed class FakeTelemetryStore : ITelemetrySaveAdaptor, ITelemetryQuer
 
     public void Seed(params AnonUsageStatsModel[] models) => _current.AddRange(models);
 
-    public Task<AnonUsageStatsModel> LoadCurrentRecordByClientId(AnonUsageStatsModel model)
+    public Task<(AnonUsageStatsModel? Report, string? Version)> LoadCurrentRecordByClientId(AnonUsageStatsModel model)
     {
-        var match = _current.FirstOrDefault(m =>
-            string.Equals(m.AnonClientId, model.AnonClientId, StringComparison.OrdinalIgnoreCase));
-        return Task.FromResult(match!);
+        lock (_current)
+        {
+            var match = _current.FirstOrDefault(m => m.AnonClientId == model.AnonClientId);
+            return Task.FromResult((match == null ? null : new AnonUsageStatsModel { AnonClientId = model.AnonClientId }.UpdateWith(match),
+                match?.Generated?.Ticks.ToString()));
+        }
     }
 
-    public Task SaveOrUpdate(AnonUsageStatsModel newVersion)
+    public Task<bool> SaveOrUpdate(AnonUsageStatsModel newVersion, string? expectedVersion)
     {
-        SavedModels.Add(newVersion);
-        return Task.CompletedTask;
+        lock (_current)
+        {
+            var match = _current.FirstOrDefault(m => m.AnonClientId == newVersion.AnonClientId);
+            if (match?.Generated?.Ticks.ToString() != expectedVersion) return Task.FromResult(false);
+            if (match != null) _current.Remove(match);
+            _current.Add(newVersion);
+            SavedModels.Add(newVersion);
+            return Task.FromResult(true);
+        }
     }
 
     public Task<IReadOnlyList<AnonUsageStatsModel>> LoadAllCurrentAsync(int? maxItems = null)

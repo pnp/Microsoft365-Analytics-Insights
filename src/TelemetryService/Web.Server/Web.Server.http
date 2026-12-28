@@ -16,19 +16,8 @@ Accept: application/json
 Authorization: Bearer {{DashboardAccessToken}}
 
 ### Telemetry receiver (called by WebApiStatsUploader on the importer side).
-### The body shape is `TelemetryPayload` (UsageReporting). The `Secret` field is a
-### BCrypt hash of `<TelemetrySecret> + StatsModel.Generated.Ticks` — for ad-hoc
-### testing it's easier to call this from the importer than to hand-craft JSON.
-POST {{Web.Server_HostAddress}}/api/Telemetry
-Content-Type: application/json
-
-{
-  "StatsModel": {
-    "AnonClientId": "00000000-0000-0000-0000-000000000000",
-    "Generated": "2024-01-01T00:00:00Z",
-    "TableStats": []
-  },
-  "Secret": "<bcrypt hash of TelemetrySecret + Generated.Ticks>"
-}
+### Use UsageReporting.SignedTelemetry.CreateRequest with a disposable test key.
+### It generates the UTC timestamp and client ID and signs the exact body bytes.
+### A static example would expire; see Tests.Unit/SignedUploadTests.cs instead.
 
 ###

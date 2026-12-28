@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Globalization;
 using Web.Storage;
 
 namespace Web.Config
@@ -9,7 +10,20 @@ namespace Web.Config
         {
         }
 
-        [ConfigValue] public string TelemetrySecret { get; set; } = string.Empty;
+        [ConfigValue(optional: true)] public string? TelemetrySecret { get; set; }
+        [ConfigValue(optional: true)] public string? TelemetryRolloutUtc { get; set; }
+
+        public bool AcceptsLegacy(DateTime utcNow)
+        {
+            if (string.IsNullOrWhiteSpace(TelemetrySecret)
+                || TelemetrySecret.StartsWith("@Microsoft.KeyVault", StringComparison.OrdinalIgnoreCase)
+                || !DateTime.TryParseExact(TelemetryRolloutUtc, "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var rollout))
+                return false;
+
+            var sinceRollout = utcNow - rollout;
+            return sinceRollout >= TimeSpan.Zero && sinceRollout < TimeSpan.FromDays(90);
+        }
 
         /// <summary>
         /// Optional. Hard cap on how many client records the dashboard endpoints will pull from

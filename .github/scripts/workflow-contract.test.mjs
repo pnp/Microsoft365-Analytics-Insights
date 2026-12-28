@@ -639,7 +639,8 @@ test('no workflow hands a secret to every step of the workflow or of a job', () 
 
 test('a secret in workflow-level or job-level env is reported, and one in a step env is not', () => {
   const packages = read('../workflows/build-packages.yml');
-  assert.match(packages, /^ {10}StatsApiSecret: \$\{\{ secrets\.STATSAPISECRET \}\}/m, 'The fixture needs a step-level secret.');
+  assert.match(packages, /^ {10}StatsApiUrl: \$\{\{ secrets\.STATSAPIURL \}\}/m, 'The fixture needs a step-level secret.');
+  assert.doesNotMatch(packages, /StatsApiSecret/i, 'New importer packages must not ship the legacy verifier.');
   const changed = (from, to) => {
     const text = packages.replace(from, to);
     assert.notEqual(text, packages, 'The fixture no longer matches build-packages.yml.');

@@ -174,7 +174,7 @@ public class UploadLimitsTests
 [TestClass]
 public class UploadEndpointProtectionTests
 {
-    private static readonly DateTime Generated = new(2026, 8, 20, 9, 0, 0, DateTimeKind.Utc);
+    private static DateTime Generated => DateTime.UtcNow;
 
     /// <summary>
     /// Long enough for a loaded build agent, far too short for cost-31 bcrypt, which would run for hours.
@@ -388,7 +388,7 @@ public class TelemetryControllerSignatureTests
         payload.Secret = UploadSignatureTests.WithCost(payload.Secret, "31");
 
         var stopwatch = Stopwatch.StartNew();
-        var result = await Task.Run(() => controller.Post(payload)).WaitAsync(TimeSpan.FromSeconds(30));
+        var result = await Task.Run(() => controller.AcceptAsync(payload)).WaitAsync(TimeSpan.FromSeconds(30));
         stopwatch.Stop();
 
         Assert.IsInstanceOfType(result, typeof(UnauthorizedResult));
@@ -408,7 +408,7 @@ public class TelemetryControllerSignatureTests
         var controller = BuildController(store);
         var payload = new TelemetryPayload(TestData.Client(Guid.Empty.ToString("N"), DateTime.UtcNow), Secret) { Secret = signature! };
 
-        var result = await controller.Post(payload);
+        var result = await controller.AcceptAsync(payload);
 
         Assert.IsInstanceOfType(result, typeof(UnauthorizedResult),
             "BCrypt throws on a hash it cannot parse; that must be a refusal, not an unhandled exception.");
@@ -421,6 +421,7 @@ public class TelemetryControllerSignatureTests
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["TelemetrySecret"] = Secret,
+                ["TelemetryRolloutUtc"] = DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture),
                 ["CosmosDb:AccountEndpoint"] = "https://example.documents.azure.com:443/",
                 ["CosmosDb:DatabaseName"] = "Telemetry",
                 ["CosmosDb:ContainerNameCurrent"] = "Current",
