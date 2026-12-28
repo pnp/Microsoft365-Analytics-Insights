@@ -1,7 +1,9 @@
 using namespace System.IO.Compression
 
 function Get-ReleaseDigest([byte[]] $Bytes) {
-    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-', '') }
+    finally { $sha.Dispose() }
 }
 
 function Read-ReleaseAsset($Release, [string] $Name) {

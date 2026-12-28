@@ -1,16 +1,59 @@
 using namespace System.Security.Cryptography
 
+# Windows PowerShell's ConvertFrom-Json silently drops duplicate keys. The
+# Framework JSON reader exposes each decoded name, including escaped aliases.
+function ConvertFrom-InstallerElement($Node) {
+    switch ($Node.Attribute('type').Value) {
+        'object' {
+            if ($Node.Attribute('__type')) { throw 'Unexpected type metadata' }
+            $object = [hashtable]::new([StringComparer]::Ordinal)
+            foreach ($child in $Node.Elements()) {
+                $name = if ($child.Attribute('item')) { $child.Attribute('item').Value } else { $child.Name.LocalName }
+                $object.Add($name, (ConvertFrom-InstallerElement $child))
+            }
+            return $object
+        }
+        'array' {
+            $items = [Collections.Generic.List[object]]::new()
+            foreach ($child in $Node.Elements()) { $items.Add((ConvertFrom-InstallerElement $child)) }
+            return ,$items.ToArray()
+        }
+        'string' { return $Node.Value }
+        'boolean' { return [bool]::Parse($Node.Value) }
+        'number' {
+            if ($Node.Value -notmatch '\A-?(0|[1-9][0-9]*)(\.[0-9]+)?(e[+-]?[0-9]+)?\z') { throw 'Invalid number' }
+            if ($Node.Value -match '[.e]') { return [double]$Node.Value }
+            return [long]$Node.Value
+        }
+        'null' { return $null }
+        default { throw 'Unexpected JSON value' }
+    }
+}
+
 function Read-InstallerJson([byte[]] $Bytes, [string] $Description) {
     try {
         $text = [Text.UTF8Encoding]::new($false, $true).GetString($Bytes).TrimStart([char]0xFEFF)
-        $options = [Text.Json.JsonDocumentOptions]::new()
-        $options.AllowDuplicateProperties = $false
-        [Text.Json.JsonDocument]::Parse($text, $options).Dispose()
-        $result = ConvertFrom-Json -InputObject $text -AsHashtable -NoEnumerate -DateKind String
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            # The Framework reader otherwise permits trailing commas.
+            if (($text -replace '"(?>[^"\\]+|\\.)*"', '""') -match ',\s*[\]}]') { throw 'Trailing comma' }
+            $limits = [Xml.XmlDictionaryReaderQuotas]::new()
+            $limits.MaxDepth = 64
+            $limits.MaxStringContentLength = 4MB
+            $reader = [Runtime.Serialization.Json.JsonReaderWriterFactory]::CreateJsonReader([Text.Encoding]::UTF8.GetBytes($text), $limits)
+            try { $root = [Xml.Linq.XElement]::Load($reader, [Xml.Linq.LoadOptions]::PreserveWhitespace) }
+            finally { $reader.Dispose() }
+            $result = ConvertFrom-InstallerElement $root
+        } else {
+            $options = [Text.Json.JsonDocumentOptions]::new()
+            $options.AllowDuplicateProperties = $false
+            [Text.Json.JsonDocument]::Parse($text, $options).Dispose()
+            $result = ConvertFrom-Json -InputObject $text -AsHashtable -NoEnumerate -DateKind String
+        }
         if ($result -isnot [hashtable]) { throw 'Not an object' }
         # The Windows reader binds case-insensitively; never show a different target from the one it would use.
+        $settings = if ($result['SolutionConfig']) { $result['SolutionConfig']['ImportTaskSettings'] }
         foreach ($section in $result, $result['InstallerAccount'], $result['ActivityAccount'], $result['Subscription'],
-            $result['SolutionConfig'], $result['SolutionConfig']?['ImportTaskSettings'], $result['NetworkConfig']) {
+            $result['SolutionConfig'], $settings, $result['NetworkConfig']) {
             if ($null -eq $section) { continue }
             $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($name in $section.psbase.Keys) {
@@ -23,37 +66,58 @@ function Read-InstallerJson([byte[]] $Bytes, [string] $Description) {
     }
 }
 
+function Get-InstallerMac([byte[]] $Key, [byte[]] $Message) {
+    $hmac = [HMACSHA256]::new($Key)
+    try { return ,$hmac.ComputeHash($Message) } finally { $hmac.Dispose() }
+}
+
 # StringCipher v2: authenticate the version, salt, IV and ciphertext before decrypting.
 function Read-InstallerSecret($Value, [securestring] $Password) {
     if ($null -eq $Value -or $Value -ceq '') { return }
     if ($Value -isnot [string] -or !$Value.StartsWith('v2:', [StringComparison]::Ordinal)) {
         throw 'Unsupported secret format. For legacy files, save a new copy with the current Windows installer.'
     }
-    $master = $authKey = $key = $plain = $aes = $null
+    $master = $authKey = $key = $plain = $aes = $decryptor = $null
     try {
         $bytes = [Convert]::FromBase64String($Value.Substring(3))
         $length = $bytes.Length - 64
         if ($length -lt 16 -or $length % 16) { throw 'Invalid length' }
-        $master = [Rfc2898DeriveBytes]::Pbkdf2(
-            [Net.NetworkCredential]::new('', $Password).Password, [byte[]]$bytes[0..15],
-            600000, [HashAlgorithmName]::SHA256, 32)
-        $authKey = [HMACSHA256]::HashData($master, [Text.Encoding]::ASCII.GetBytes('StringCipher.v2.authentication'))
-        $message = [Text.Encoding]::ASCII.GetBytes('v2') + $bytes[0..($length + 31)]
-        $tag = [HMACSHA256]::HashData($authKey, [byte[]]$message)
-        if (![CryptographicOperations]::FixedTimeEquals($tag, [byte[]]$bytes[-32..-1])) { throw 'Invalid tag' }
-        $key = [HMACSHA256]::HashData($master, [Text.Encoding]::ASCII.GetBytes('StringCipher.v2.encryption'))
+        $passphrase = [Net.NetworkCredential]::new('', $Password).Password
+        $salt = [byte[]]$bytes[0..15]
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            $kdf = [Rfc2898DeriveBytes]::new($passphrase, $salt, 600000, [HashAlgorithmName]::SHA256)
+            try { $master = $kdf.GetBytes(32) } finally { $kdf.Dispose() }
+        } else {
+            $master = [Rfc2898DeriveBytes]::Pbkdf2($passphrase, $salt, 600000, [HashAlgorithmName]::SHA256, 32)
+        }
+        $authKey = Get-InstallerMac $master ([Text.Encoding]::ASCII.GetBytes('StringCipher.v2.authentication'))
+        $message = [byte[]]::new($length + 34)
+        [Text.Encoding]::ASCII.GetBytes('v2').CopyTo($message, 0)
+        [Array]::Copy($bytes, 0, $message, 2, $length + 32)
+        $tag = Get-InstallerMac $authKey $message
+        $stored = [byte[]]$bytes[-32..-1]
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            # As in StringCipher.FixedTimeEquals, compare all 32 bytes before deciding.
+            $difference = 0
+            for ($i = 0; $i -lt 32; $i++) { $difference = $difference -bor ($tag[$i] -bxor $stored[$i]) }
+            if ($difference) { throw 'Invalid tag' }
+        } elseif (![CryptographicOperations]::FixedTimeEquals($tag, $stored)) { throw 'Invalid tag' }
+        $key = Get-InstallerMac $master ([Text.Encoding]::ASCII.GetBytes('StringCipher.v2.encryption'))
         $aes = [Aes]::Create()
-        $aes.Key = $key
-        $plain = $aes.DecryptCbc([byte[]]$bytes[32..($length + 31)], [byte[]]$bytes[16..31], [PaddingMode]::PKCS7)
+        $aes.Mode = [CipherMode]::CBC
+        $aes.Padding = [PaddingMode]::PKCS7
+        $decryptor = $aes.CreateDecryptor($key, [byte[]]$bytes[16..31])
+        $plain = $decryptor.TransformFinalBlock($bytes, 32, $length)
         $text = [Text.UTF8Encoding]::new($false, $true).GetString($plain)
         if ($text -match '[\p{Cc}\uFFFD]') { throw 'Invalid text' }
         if ($text.Length) { return [Net.NetworkCredential]::new('', $text).SecurePassword }
     } catch {
         throw 'Cannot open saved secrets. Check the configuration password and file integrity.'
     } finally {
-        $null = ${aes}?.Dispose()
+        if ($decryptor) { $decryptor.Dispose() }
+        if ($aes) { $aes.Dispose() }
         foreach ($buffer in $master, $authKey, $key, $plain) {
-            if ($null -ne $buffer) { [CryptographicOperations]::ZeroMemory($buffer) }
+            if ($null -ne $buffer) { [Array]::Clear($buffer, 0, $buffer.Length) }
         }
     }
 }
@@ -123,7 +187,7 @@ function Read-AnalyticsConfiguration([string] $Path, [securestring] $Password) {
     }
     if ($data['NetworkConfig'] -and ($data.NetworkConfig['Enabled'] -isnot [bool] -or
         $data.NetworkConfig['AllowPublicAccess'] -isnot [bool])) { throw 'Check NetworkConfig in the saved file.' }
-    $network = if ($data['NetworkConfig']?['Enabled'] -and !$data.NetworkConfig['AllowPublicAccess']) {
+    $network = if ($data['NetworkConfig'] -and $data.NetworkConfig['Enabled'] -and !$data.NetworkConfig['AllowPublicAccess']) {
         'Private access: check private DNS and routing from this host'
     } else { 'Check SQL firewall and SCM access from this host' }
 
@@ -137,7 +201,7 @@ function Read-AnalyticsConfiguration([string] $Path, [securestring] $Password) {
         $sqlPassword = Read-InstallerSecret $data['SQLServerAdminPasswordHash'] $Password
         # Validate every saved field like LoadFromJson, but never use the runtime identity for deployment.
         $unused = Read-InstallerSecret $runtime['SecretHash'] $Password
-        $null = ${unused}?.Dispose()
+        if ($unused) { $unused.Dispose() }
         return @{
             Version = $version; Environment = $environment; Subscription = $data.Subscription.SubId; Group = $data.ResourceGroupName
             App = $data.AppServiceWebAppName; Server = $data.SQLServerName; Database = $data.SQLServerDatabaseName
@@ -146,12 +210,24 @@ function Read-AnalyticsConfiguration([string] $Path, [securestring] $Password) {
             Imports = $imports; ImportNames = $labels[$imports]; Network = $network
         }
     } catch {
-        $null = ${installerSecret}?.Dispose()
-        $null = ${sqlPassword}?.Dispose()
+        if ($installerSecret) { $installerSecret.Dispose() }
+        if ($sqlPassword) { $sqlPassword.Dispose() }
         throw
     } finally {
-        if ($prompted) { $null = ${Password}?.Dispose() }
+        if ($prompted -and $Password) { $Password.Dispose() }
     }
+}
+
+function Get-InstallerWebOptions([int] $Timeout = 60) {
+    $request = @{ MaximumRedirection = 0; Verbose = $false; Debug = $false; ErrorAction = 'Stop' }
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        $request.UseBasicParsing = $true
+        $request.TimeoutSec = $Timeout
+    } else {
+        $request.ConnectionTimeoutSeconds = 60
+        $request.OperationTimeoutSeconds = $Timeout
+    }
+    return $request
 }
 
 function Get-InstallerToken($Config, [ValidateSet('management.azure.com','database.windows.net')] $Resource) {
@@ -160,9 +236,9 @@ function Get-InstallerToken($Config, [ValidateSet('management.azure.com','databa
         client_id = $Config.Client; client_secret = [Net.NetworkCredential]::new('', $Config.InstallerSecret).Password
     }
     try {
-        $token = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$($Config.Tenant)/oauth2/v2.0/token" `
-            -Body $form -ContentType 'application/x-www-form-urlencoded' -MaximumRedirection 0 `
-            -ConnectionTimeoutSeconds 60 -OperationTimeoutSeconds 60 -Verbose:$false -Debug:$false -ErrorAction Stop
+        $request = Get-InstallerWebOptions
+        $token = Invoke-RestMethod @request -Method Post -Uri "https://login.microsoftonline.com/$($Config.Tenant)/oauth2/v2.0/token" `
+            -Body $form -ContentType 'application/x-www-form-urlencoded'
         if (!$token.access_token) { throw 'No token' }
         return $token.access_token
     } catch {

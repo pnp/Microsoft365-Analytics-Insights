@@ -1,13 +1,12 @@
 function Invoke-InstallerRequest([string] $Stage, [string] $Uri, $Headers, [string] $Method = 'Get', [byte[]] $Package) {
-    $request = @{
-        Uri = $Uri; Method = $Method; Headers = $Headers; MaximumRedirection = 0
-        ConnectionTimeoutSeconds = 60; OperationTimeoutSeconds = 60
-        Verbose = $false; Debug = $false; ErrorAction = 'Stop'
-    }
+    $timeout = if ($Package) { 1800 } else { 60 }
+    $request = Get-InstallerWebOptions $timeout
+    $request.Uri = $Uri
+    $request.Method = $Method
+    $request.Headers = $Headers
     for ($attempt = 1; ; $attempt++) {
         try {
             if ($Package) {
-                $request.OperationTimeoutSeconds = 1800
                 return Invoke-WebRequest @request -Body $Package -ContentType 'application/zip'
             }
             return Invoke-RestMethod @request

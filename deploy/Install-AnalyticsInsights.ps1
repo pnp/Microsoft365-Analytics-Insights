@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+#Requires -Version 5.1
 
 <#
 .SYNOPSIS
@@ -12,7 +12,14 @@
     DeployContent publishes the portal and both WebJobs and restarts the site.
     Neither operation changes settings, grants, runbooks or SharePoint.
 
-    Use approved PowerShell 7.6+ (FullLanguage), not Windows PowerShell 5.1.
+    Use 64-bit Windows PowerShell 5.1 (.NET Framework 4.8, included with
+    Windows 11) or PowerShell 7.6+, with FullLanguage approval. Start with
+    -Action CheckPrerequisites. It needs no configuration or password.
+    If policy blocks the script itself, run Get-ExecutionPolicy -List and
+    $ExecutionContext.SessionState.LanguageMode in the shell. Ask IT to
+    approve the complete bundle. Do not relax policy or application control.
+    On a separate signing host, IT can use New-SignedAnalyticsInstaller.ps1
+    with an approved code-signing certificate to prepare a signed copy.
     Keep the AnalyticsInstaller folder beside this script. No Az, SQL module or
     Azure CLI required. Use trusted 3.6.0-3.8.0 JSON with v2 encrypted secrets.
     For older files have an authorised operator save a new copy in the Windows app.
@@ -30,8 +37,10 @@
     committed SQL is not rolled back. Check Kudu before retrying an upload.
     Verify the portal before restoring the prior WebJobs setting and traffic.
 .PARAMETER ConfigPath
-    Trusted saved installer JSON. The password protects secrets, not target names.
+    Trusted saved installer JSON. Required except for CheckPrerequisites.
+    The password protects secrets, not target names.
 .PARAMETER Action
+    CheckPrerequisites checks the local host and script bundle, not Azure.
     Review (default) works offline. TestAppService and TestDatabase make read-only
     checks. UpgradeDatabase and DeployContent are independent, confirmed writes.
     Use -WhatIf on either write to inspect the local inputs without connecting.
@@ -42,6 +51,11 @@
     Mandatory for database and content actions. Never follows saved download paths.
 .PARAMETER ManifestSha256
     Independently approved SHA-256 of release-manifest.json. Required for writes.
+.PARAMETER SignerThumbprint
+    On Windows, require valid Authenticode signatures from this approved signing
+    certificate on the entry point and every helper before loading any helper.
+    Obtain the thumbprint independently. Windows policy must protect the entry
+    point itself. Certificate validation may use the OS trust network.
 .PARAMETER MaintenanceConfirmed
     Confirms a backup, sizing review, downtime and paused writers for SQL, or
     paused workloads and a maintenance window for content. Does not resume jobs.
@@ -50,6 +64,8 @@
     release. Required for content, including releases with no migrations.
 .PARAMETER PassThru
     Return a summary without credentials. Target names are still operational data.
+.EXAMPLE
+    .\Install-AnalyticsInsights.ps1 -Action CheckPrerequisites
 .EXAMPLE
     .\Install-AnalyticsInsights.ps1 -ConfigPath .\Contoso.json
 .EXAMPLE
@@ -63,12 +79,13 @@
 #>
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
-    [Parameter(Mandatory)][string] $ConfigPath,
+    [string] $ConfigPath,
     [securestring] $Password,
-    [ValidateSet('Review','TestAppService','TestDatabase','UpgradeDatabase','DeployContent')]
+    [ValidateSet('CheckPrerequisites','Review','TestAppService','TestDatabase','UpgradeDatabase','DeployContent')]
     [string] $Action = 'Review',
     [string] $ReleaseDirectory,
     [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string] $ManifestSha256,
+    [ValidatePattern('\A[0-9a-fA-F]{40}\z')][string] $SignerThumbprint,
     [switch] $MaintenanceConfirmed,
     [switch] $DatabaseReady,
     [switch] $PassThru
@@ -79,10 +96,62 @@ $ErrorActionPreference = 'Stop'
 if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
     throw 'This preview needs approved FullLanguage PowerShell. Ask your administrator to review it; do not disable application control.'
 }
-. "$PSScriptRoot\AnalyticsInstaller\Configuration.ps1"
-. "$PSScriptRoot\AnalyticsInstaller\Release.ps1"
-. "$PSScriptRoot\AnalyticsInstaller\Database.ps1"
-. "$PSScriptRoot\AnalyticsInstaller\AppService.ps1"
+$check = $Action -eq 'CheckPrerequisites'
+if ($check -and ($ConfigPath -or $Password -or $ReleaseDirectory -or $ManifestSha256 -or $MaintenanceConfirmed -or $DatabaseReady)) {
+    throw 'CheckPrerequisites needs no configuration, password, release or maintenance options.'
+}
+if (!$check -and !$ConfigPath) { throw 'Supply -ConfigPath with the trusted Windows installer JSON.' }
+if (![Environment]::Is64BitProcess) { throw 'Open a 64-bit PowerShell session, not the x86 shortcut.' }
+$desktop = $PSVersionTable.PSEdition -eq 'Desktop'
+if ($desktop) {
+    $framework = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -Name Release
+    if ($framework -lt 528040) { throw 'Windows PowerShell requires .NET Framework 4.8 or later (included with Windows 11).' }
+} elseif ($PSVersionTable.PSVersion -lt [version]'7.6') {
+    throw 'Use Windows PowerShell 5.1 (powershell.exe) or PowerShell 7.6+ (pwsh).'
+}
+$windowsHost = $desktop -or $IsWindows
+if ($SignerThumbprint -and !$windowsHost) { throw 'Authenticode verification requires Windows.' }
+$helpers = foreach ($name in 'Configuration','Release','Database','AppService') {
+    $path = Join-Path $PSScriptRoot "AnalyticsInstaller\$name.ps1"
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $name.ps1. Restore the complete approved AnalyticsInstaller folder." }
+    $path
+}
+if ($check) {
+    Write-Host 'Microsoft 365 Analytics Insights | Workstation prerequisites'
+    Write-Host "  Shell        $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion) | 64-bit | FullLanguage"
+    $policy = Get-ExecutionPolicy
+    Write-Host "  Policy       $policy (effective; application control also applies)"
+    if ($policy -eq 'Restricted') { throw 'Script execution is restricted. Request an approved deployment host from IT.' }
+}
+if ($windowsHost -and ($check -or $SignerThumbprint)) {
+    $unsigned = 0
+    foreach ($file in @($PSCommandPath) + $helpers) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $file
+        $leaf = Split-Path $file -Leaf
+        if ($check) { Write-Host "  Signature    $leaf : $($signature.Status)" }
+        if ($signature.Status -eq 'NotSigned' -and !$SignerThumbprint) { $unsigned++; continue }
+        if ($signature.Status -ne 'Valid' -or ($SignerThumbprint -and $signature.SignerCertificate.Thumbprint -ne $SignerThumbprint)) {
+            throw "Signature refused for $leaf. Obtain a complete, trusted bundle from the approved publisher."
+        }
+    }
+    if ($unsigned) {
+        if ($unsigned -ne ($helpers.Count + 1) -or $policy -eq 'AllSigned') {
+            throw 'Incomplete script signatures. Ask IT to sign and approve the entire bundle.'
+        }
+        Write-Warning 'Unsigned scripts. Downloaded files may be blocked by RemoteSigned or application control. Ask IT to review or sign all five files.'
+    }
+}
+if ($desktop) {
+    Add-Type -AssemblyName System.IO.Compression,System.Runtime.Serialization,System.Xml.Linq
+}
+if ($check) {
+    $null = [IO.Compression.ZipArchive], [System.Data.SqlClient.SqlConnection], [Security.Cryptography.Rfc2898DeriveBytes]
+    Write-Host '  Local files  Entry point and four helpers present. ZIP, SQL and password libraries available.'
+    Write-Host '  Next         Review the approved configuration with -ConfigPath. Azure access and deployment rights have not been tested.'
+    if ($PassThru) { [pscustomobject]@{ Action = $Action; Outcome = 'Checked'; Version = $PSVersionTable.PSVersion; SignerThumbprint = $SignerThumbprint } }
+    return
+}
+foreach ($helper in $helpers) { . $helper }
 
 $write = $Action -in 'DeployContent','UpgradeDatabase'
 if (!$ReleaseDirectory -and ($ManifestSha256 -or $Action -notin 'Review','TestAppService')) {
@@ -163,11 +232,13 @@ try {
     if ($PassThru) {
         [pscustomobject]@{
             Action = $Action; Outcome = $outcome; Environment = $config.Environment; AppService = $site; Database = $database
-            Imports = $config.Imports; Commit = ${release}?.Commit; ManifestSha256 = ${release}?.Hash
-            Migrations = @(foreach ($step in ${release}?.Steps) { $step.Id })
+            Imports = $config.Imports
+            Commit = $(if ($release) { $release.Commit })
+            ManifestSha256 = $(if ($release) { $release.Hash })
+            Migrations = @(if ($release) { foreach ($step in $release.Steps) { $step.Id } })
         }
     }
 } finally {
     $config.InstallerSecret.Dispose()
-    $null = $config.SqlPassword?.Dispose()
+    if ($config.SqlPassword) { $config.SqlPassword.Dispose() }
 }

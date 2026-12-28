@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+#Requires -Version 5.1
 
 <#
 .SYNOPSIS
@@ -17,7 +17,9 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if (!$IsWindows) { throw 'This integration test requires Windows LocalDB.' }
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    Add-Type -AssemblyName System.Runtime.Serialization,System.Xml.Linq
+} elseif (!$IsWindows) { throw 'This integration test requires Windows LocalDB.' }
 . "$PSScriptRoot\..\AnalyticsInstaller\Configuration.ps1"
 . "$PSScriptRoot\..\AnalyticsInstaller\Release.ps1"
 . "$PSScriptRoot\..\AnalyticsInstaller\Database.ps1"

@@ -1,8 +1,11 @@
-#Requires -Version 7.6
+﻿#Requires -Version 5.1
 
 # Invoke-Pester .\deploy\Install-AnalyticsInsights.Tests.ps1 -EnableExit
 Describe 'PowerShell installer' {
     BeforeAll {
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem,System.Runtime.Serialization,System.Xml.Linq
+        }
         . "$PSScriptRoot\AnalyticsInstaller\Configuration.ps1"
         . "$PSScriptRoot\AnalyticsInstaller\Database.ps1"
         . "$PSScriptRoot\AnalyticsInstaller\Release.ps1"
@@ -63,9 +66,101 @@ Describe 'PowerShell installer' {
             ActivityAccount = @{ SecretHash = '' }
             SolutionConfig = @{ ImportTaskSettings = @{ GraphTeams = $true; Calls = $false } }
         }
-        $savedJson = $saved | ConvertTo-Json -Depth 5
+        $savedJson = $saved | ConvertTo-Json -Depth 5 -Compress
         Set-Content -LiteralPath $path -Value $savedJson
         $digest = New-TestRelease
+    }
+
+    It 'checks an approved workstation bundle without a configuration, password or cloud connection' {
+        function Invoke-RestMethod { throw 'Unexpected network request' }
+        function Read-Host { throw 'Unexpected password prompt' }
+        $summary = & $entry -Action CheckPrerequisites -PassThru
+        $summary.Outcome | Should Be 'Checked'
+        Assert-Refused { & $entry -Action Review } 'ConfigPath'
+        Assert-Refused { & $entry @options -Action CheckPrerequisites } 'needs no configuration'
+        function Get-ExecutionPolicy { 'Restricted' }
+        Assert-Refused { & $entry -Action CheckPrerequisites } 'Script execution is restricted'
+    }
+
+    It 'requires an approved signature on every script when a thumbprint is supplied' {
+        if ($PSVersionTable.PSEdition -ne 'Desktop' -and !$IsWindows) {
+            Assert-Refused { & $entry -Action CheckPrerequisites -SignerThumbprint ('A' * 40) } 'requires Windows'
+            return
+        }
+        $seen = [Collections.Generic.List[string]]::new()
+        $status = 'Valid'
+        $signer = 'A' * 40
+        function Get-AuthenticodeSignature($LiteralPath) {
+            $seen.Add((Split-Path $LiteralPath -Leaf))
+            $actual = if ($LiteralPath -like '*AppService.ps1') { $status } else { 'Valid' }
+            @{ Status = $actual; SignerCertificate = @{ Thumbprint = $signer } }
+        }
+        (& $entry -Action CheckPrerequisites -SignerThumbprint $signer -PassThru).Outcome | Should Be 'Checked'
+        ($seen -join ',') | Should Be 'Install-AnalyticsInsights.ps1,Configuration.ps1,Release.ps1,Database.ps1,AppService.ps1'
+        Assert-Refused { & $entry @options -SignerThumbprint ('B' * 40) } 'Signature refused for Install-AnalyticsInsights.ps1'
+        foreach ($status in 'NotSigned','HashMismatch','NotTrusted') {
+            Assert-Refused { & $entry @options -SignerThumbprint $signer } 'Signature refused for AppService.ps1'
+        }
+    }
+
+    It 'stages only the five approved scripts and withholds partial or untimestamped output' {
+        $sign = Join-Path $PSScriptRoot 'New-SignedAnalyticsInstaller.ps1'
+        $destination = Join-Path $TestDrive 'Signed'
+        $key = [Security.Cryptography.RSA]::Create()
+        $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+            'CN=Contoso Test', $key, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $cert = $request.CreateSelfSigned([DateTimeOffset]::Now.AddMinutes(-1), [DateTimeOffset]::Now.AddHours(1))
+        try {
+            $stage = @{ Certificate = $cert; Destination = $destination; Confirm = $false }
+            if ($PSVersionTable.PSEdition -ne 'Desktop' -and !$IsWindows) {
+                Assert-Refused { & $sign @stage } 'Sign the installer on Windows'
+                return
+            }
+            $signed = [Collections.Generic.List[string]]::new()
+            function Set-AuthenticodeSignature($LiteralPath, $Certificate, $HashAlgorithm, $TimestampServer) {
+                if ($HashAlgorithm -ne 'SHA256' -or $cert.Thumbprint -ne $Certificate.Thumbprint) { throw 'Unexpected signer' }
+                $signed.Add((Split-Path $LiteralPath -Leaf))
+            }
+            function Get-AuthenticodeSignature($LiteralPath) {
+                $result = if ($LiteralPath -like '*Database.ps1') { $dbSignature } else { 'Valid' }
+                @{ Status = $result; SignerCertificate = $cert; TimeStamperCertificate = $null }
+            }
+            & $sign @stage -WhatIf
+            $signed.Count | Should Be 0
+            $dbSignature = 'NotTrusted'
+            Assert-Refused { & $sign @stage } 'Could not verify AnalyticsInstaller\Database.ps1'
+            $dbSignature = 'Valid'
+            Assert-Refused { & $sign @stage -TimestampServer 'https://contoso.invalid' } 'requested timestamp'
+            (Test-Path -LiteralPath $destination) | Should Be $false
+            @(Get-ChildItem $TestDrive -Force -Filter '.analytics-sign-*').Count | Should Be 0
+            $signed.Clear()
+            & $sign @stage
+            ($signed -join ',') | Should Be 'Install-AnalyticsInsights.ps1,Configuration.ps1,Release.ps1,Database.ps1,AppService.ps1'
+            @(Get-ChildItem $destination -File -Recurse).Count | Should Be 5
+            Assert-Refused { & $sign @stage } 'new destination'
+        } finally { $cert.Dispose(); $key.Dispose() }
+    }
+
+    It 'preserves JSON types and rejects ambiguous escaped targets and malformed release input' {
+        $json = '{"EnvironmentType":1,"items":[null],"empty":[],"label":"a,}","code":"2026-01-01T00:00:00Z"}'
+        $read = Read-InstallerJson ([Text.Encoding]::UTF8.GetBytes($json)) 'test input'
+        ($read.EnvironmentType -is [long]) | Should Be $true
+        ($read.code -is [string]) | Should Be $true
+        $read.items.Count | Should Be 1
+        $read.empty.Count | Should Be 0
+        foreach ($bad in '{"a":1,"\u0061":2}', '{"assets":[{"name":"a","name":"b"}]}', '{"items":[1,]}', '{"a":01}', '{"a":1,}') {
+            Assert-Refused { Read-InstallerJson ([Text.Encoding]::UTF8.GetBytes($bad)) 'test input' } 'Invalid test input'
+        }
+    }
+
+    It 'reads the Windows v2 Unicode password vector using UTF-8 on both runtimes' {
+        $unicode = ConvertTo-SecureString 'Κωδικός-Πρόσβασης' -AsPlainText -Force
+        $value = 'v2:lRzSnOFDb65iI/a2i2jU4s6yn2Jeq6BHk0UAn16p3Ll1dXRy1IMYsoxhb0B1ybLhNGSEjCLioYohYBupwpfW8qcSP1EnHg4f35Ff5jmbnWg='
+        try {
+            $secret = Read-InstallerSecret $value $unicode
+            try { [Net.NetworkCredential]::new('', $secret).Password | Should Be 'SecretValue-123' }
+            finally { $secret.Dispose() }
+        } finally { $unicode.Dispose() }
     }
 
     It 'reads a Windows v2 secret with non-ASCII text and never edits or emits the saved credentials' {
@@ -97,7 +192,7 @@ Describe 'PowerShell installer' {
             @($savedJson.Replace($cipher, ''), 'SecretHash is missing'),
             @($savedJson.Replace('SecretHash', 'Secret'), 'Plaintext credentials'),
             @($savedJson.Replace('contoso-sql', 'contoso.invalid'), 'SQLServerName'),
-            @($savedJson.Replace('"Calls": false', '"Calls": true'), 'require Service Bus')
+            @($savedJson.Replace('"Calls":false', '"Calls":true'), 'require Service Bus')
         )) {
             Set-Content $invalid $case[0]
             Assert-Refused { & $entry -ConfigPath $invalid -Password $password } $case[1]
