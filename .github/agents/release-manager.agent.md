@@ -92,20 +92,21 @@ git --no-pager diff --name-only --diff-filter=A origin/main origin/dev -- '*.sql
    .\Run-IsolatedSqlTests.ps1 -Filter "FullyQualifiedName~UpgradeFromPreviousStableTests"
    ```
 
-2. **Azure SQL, Entra and SQL authentication.** Make one disposable copy for each run, by copying or restoring a development database that is still at the previous stable's schema and holds data. Never point the test at a database anyone uses. Name each copy in its variable and run the same class with `vstest.console.exe`:
+2. **Azure SQL, Entra and SQL authentication.** Make one disposable copy for each run, by copying or restoring a development database that is still at the previous stable's schema and holds data. Never point the test at a database anyone uses. Put each copy's connection string in its variable, `UPGRADE_TEST_<sign-in>_<route>_<account>`, and run the same class with `vstest.console.exe`:
 
-   | Variable | Sign-in | Route |
-   |---|---|---|
-   | `UPGRADE_TEST_ENTRA_INSTALLER_DB` | Entra | the installer |
-   | `UPGRADE_TEST_ENTRA_MANUAL_DB` | Entra | the manual scripts, in order |
-   | `UPGRADE_TEST_SQL_INSTALLER_DB` | SQL user id and password | the installer |
-   | `UPGRADE_TEST_SQL_MANUAL_DB` | SQL user id and password | the manual scripts, in order |
+   | Part | Values |
+   |---|---|
+   | Sign-in | `ENTRA`: no credentials in the connection string. `SQL`: a user id and password |
+   | Route | `INSTALLER`. `MANUAL`: the manual scripts, in order. `RESUME`: the installer finishing an upgrade that stopped part-way |
+   | Account | `DBO`. `DB_OWNER`: a member of `db_owner` that is not `dbo` |
 
-   The Entra runs use the Azure CLI's sign-in. If that account is the server's administrator it is `dbo`, so set `UPGRADE_TEST_ENTRA_USER` to a database user that is a member of `db_owner`.
-3. **Read the results.** *Skipped* means that run has not been done. The test fails, rather than passing, if the account is `dbo`.
-4. **Delete the copies**, and put the results in the release PR: sign-in, route, engine, pass or fail, and time per migration. Leave out server, database and account names, and row counts.
+   For example, `UPGRADE_TEST_SQL_MANUAL_DB_OWNER`. All eight `INSTALLER` and `MANUAL` runs are mandatory. So are the four `RESUME` runs when a migration in the release can stop halfway, or when a failed or withdrawn build may have left a database part-way. Their copies start from a database in that state.
 
-A server that accepts only Entra sign-ins can't do the SQL runs. Don't change a policy or a server setting to get round that. Say which runs are missing and ask.
+   The Entra runs use the Azure CLI's sign-in. If that account is the server's administrator it is `dbo`, so for the `DB_OWNER` runs set `UPGRADE_TEST_ENTRA_USER` to a database user that is a member of `db_owner`. For SQL, the server's administrator login is `dbo`, and a contained user added to `db_owner` is not.
+3. **Read the results.** *Skipped* means that run has not been done. A run fails, rather than passing, if its account is the wrong kind.
+4. **Delete the copies**, and put the results in the release PR: sign-in, account, route, engine, pass or fail, and time per migration. Leave out server, database and account names, and row counts.
+
+A server that accepts only Entra sign-ins can't do the SQL runs. Don't change its settings, or a policy, to get round that. Say which runs are missing and ask whether you may create a temporary server that accepts passwords. If so, put it in a resource group of its own, open its firewall only to the machine running the tests, use a random password that is never saved, and delete the group the same day.
 
 #### Verify every new external call exists
 

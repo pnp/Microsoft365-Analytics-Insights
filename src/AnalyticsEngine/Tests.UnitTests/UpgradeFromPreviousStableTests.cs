@@ -24,14 +24,16 @@ namespace Tests.UnitTests
 {
     /// <summary>
     /// The release gate for schema changes: every migration since the previous published stable release, applied to a
-    /// database at that release's schema with rows in every table, by an account that is a member of db_owner but is not
-    /// dbo - which is what the installer's account can be. Build 1875 failed on exactly that account: conversation_content
-    /// DENYs its data to public, which binds a db_owner member and exempts only dbo.
+    /// database at that release's schema with rows in every table, for every way the installer's account can reach it.
     ///
-    /// The installer signs in with SQL or with Entra ID, and each takes its own path through <see cref="AzureSqlTokenAuth"/>,
-    /// so a release needs both. LocalDB has no Entra sign-in, and can't stand in for Azure SQL anyway: changing a column's
-    /// type in a compressed table is metadata-only on SQL Server but needed SELECT and UPDATE on Azure SQL, so 1875 passed
-    /// locally. A release therefore also needs <see cref="OnAzureSql_EveryMigrationApplies"/>, with both sign-ins.
+    /// It signs in with SQL or with Entra ID, and each takes its own path through <see cref="AzureSqlTokenAuth"/>. Either
+    /// way it can be dbo, as the server's administrator is, or only a member of db_owner. Those differ too: conversation_content
+    /// DENYs its data to public, which binds a db_owner member and exempts only dbo, so a migration can take a different path
+    /// for each. Build 1875 was only ever upgraded as dbo, and failed for a db_owner member.
+    ///
+    /// LocalDB has no Entra sign-in, and can't stand in for Azure SQL anyway: changing a column's type in a compressed table
+    /// is metadata-only on SQL Server but needed SELECT and UPDATE on Azure SQL. A release therefore also needs every run of
+    /// <see cref="OnAzureSql_EveryMigrationApplies"/>.
     ///
     /// NO CUSTOMER DATA - every value is generated (Contoso, zeroed GUIDs).
     /// </summary>
@@ -39,13 +41,15 @@ namespace Tests.UnitTests
     public class UpgradeFromPreviousStableTests
     {
         /// <summary>
-        /// The newest migration in the previous published stable release (build 1871). Update it once a stable release is
+        /// The newest migration in the previous published stable release (build 1876). Update it once a stable release is
         /// published. Until then the test starts from an older release, so it still covers every newer migration.
         /// </summary>
-        private const string PreviousStableMigrationId = "202612161500001_ExplainConversationAppMatches";
+        private const string PreviousStableMigrationId = "202612221200001_WidenCopilotInteractionIds";
 
-        [TestMethod]
-        public void SignedInWithSql_EveryMigrationApplies_WithRowsInEveryTable_AndBothRoutesAgree()
+        [DataTestMethod]
+        [DataRow("DBO")]
+        [DataRow("DB_OWNER")]
+        public void SignedInWithSql_EveryMigrationApplies_WithRowsInEveryTable_AndBothRoutesAgree(string account)
         {
             var login = "UT_installer_" + Guid.NewGuid().ToString("N");
             var password = "Aa1!" + Guid.NewGuid().ToString("N");
@@ -57,52 +61,66 @@ namespace Tests.UnitTests
                 {
                     string SignIn(ScratchDatabase db)
                     {
-                        db.Execute($"CREATE USER {login} FOR LOGIN {login}; ALTER ROLE db_owner ADD MEMBER {login};");
+                        db.Execute(account == "DBO"
+                            ? $"DECLARE @sql nvarchar(max) = N'ALTER AUTHORIZATION ON DATABASE::' + QUOTENAME(DB_NAME()) + N' TO {login};'; EXEC (@sql);"
+                            : $"CREATE USER {login} FOR LOGIN {login}; ALTER ROLE db_owner ADD MEMBER {login};");
                         // Unpooled, so that no session is left to stop the login from being dropped.
                         return new SqlConnectionStringBuilder(db.ConnectionString) { IntegratedSecurity = false, UserID = login, Password = password, Pooling = false }.ConnectionString;
                     }
 
                     var byInstaller = SignIn(installer);
                     var byHand = SignIn(manual);
-                    UpgradeWithTheInstaller(byInstaller);
-                    UpgradeWithTheManualScripts(byHand);
+                    UpgradeWithTheInstaller(byInstaller, account);
+                    UpgradeWithTheManualScripts(byHand, account);
                     AssertSame(Schema(byInstaller), Schema(byHand), "The manual scripts and the installer build different schemas.");
                 }
                 finally
                 {
+                    // A login that still owns a database can't be dropped.
+                    foreach (var db in new[] { installer, manual })
+                        db.Execute("DECLARE @sql nvarchar(max) = N'ALTER AUTHORIZATION ON DATABASE::' + QUOTENAME(DB_NAME()) + N' TO ' + QUOTENAME(SUSER_SNAME(0x01)) + N';'; EXEC (@sql);");
                     installer.Execute($"DROP LOGIN {login};");
                 }
             }
         }
 
         /// <summary>
-        /// The same upgrade on Azure SQL, on disposable copies of a database at the previous stable release's schema: one for
-        /// each sign-in and route, each named by the connection string in an environment variable.
+        /// The same upgrade on Azure SQL, on disposable databases: one for each sign-in, route and kind of account, each named
+        /// by the connection string in an environment variable. INSTALLER and MANUAL start from the previous stable release's
+        /// schema. RESUME is the installer finishing an upgrade that stopped part-way.
         /// <para>
         /// The SQL ones carry a user id and password. The Entra ones carry no credentials, and use the Azure CLI's sign-in.
         /// Where that is the server's Entra administrator, which is always dbo, UPGRADE_TEST_ENTRA_USER names the database
-        /// user to run as instead. Either way the account has to be a member of db_owner that is not dbo.
+        /// user that the DB_OWNER runs switch to.
         /// </para>
         /// </summary>
         [DataTestMethod]
-        [DataRow("ENTRA", "INSTALLER")]
-        [DataRow("ENTRA", "MANUAL")]
-        [DataRow("SQL", "INSTALLER")]
-        [DataRow("SQL", "MANUAL")]
-        public void OnAzureSql_EveryMigrationApplies(string signIn, string route)
+        [DataRow("ENTRA", "INSTALLER", "DBO")]
+        [DataRow("ENTRA", "INSTALLER", "DB_OWNER")]
+        [DataRow("ENTRA", "MANUAL", "DBO")]
+        [DataRow("ENTRA", "MANUAL", "DB_OWNER")]
+        [DataRow("ENTRA", "RESUME", "DBO")]
+        [DataRow("ENTRA", "RESUME", "DB_OWNER")]
+        [DataRow("SQL", "INSTALLER", "DBO")]
+        [DataRow("SQL", "INSTALLER", "DB_OWNER")]
+        [DataRow("SQL", "MANUAL", "DBO")]
+        [DataRow("SQL", "MANUAL", "DB_OWNER")]
+        [DataRow("SQL", "RESUME", "DBO")]
+        [DataRow("SQL", "RESUME", "DB_OWNER")]
+        public void OnAzureSql_EveryMigrationApplies(string signIn, string route, string account)
         {
-            var variable = $"UPGRADE_TEST_{signIn}_{route}_DB";
+            var variable = $"UPGRADE_TEST_{signIn}_{route}_{account}";
             var connectionString = Environment.GetEnvironmentVariable(variable);
             if (string.IsNullOrEmpty(connectionString)) Assert.Inconclusive($"{variable} is not set. A release with migrations needs this run.");
             Assert.IsTrue(AzureSqlTokenAuth.IsAzureSqlDataSource(new SqlConnectionStringBuilder(connectionString).DataSource), $"{variable} is not on Azure SQL.");
             Assert.AreEqual(signIn == "ENTRA", AzureSqlTokenAuth.NeedsAccessToken(connectionString), $"{variable} signs in the other way.");
 
-            var user = signIn == "ENTRA" ? Environment.GetEnvironmentVariable("UPGRADE_TEST_ENTRA_USER") : null;
+            var user = signIn == "ENTRA" && account == "DB_OWNER" ? Environment.GetEnvironmentVariable("UPGRADE_TEST_ENTRA_USER") : null;
             if (signIn == "ENTRA") AzureSqlTokenAuth.SetCredential(new CachedCliCredential());
             try
             {
-                if (route == "INSTALLER") UpgradeWithTheInstaller(connectionString, user);
-                else UpgradeWithTheManualScripts(connectionString, user);
+                if (route == "MANUAL") UpgradeWithTheManualScripts(connectionString, account, user);
+                else UpgradeWithTheInstaller(connectionString, account, user, resume: route == "RESUME");
             }
             finally
             {
@@ -112,11 +130,13 @@ namespace Tests.UnitTests
 
         #region The two routes
 
-        private static void UpgradeWithTheInstaller(string connectionString, string user = null)
+        private static void UpgradeWithTheInstaller(string connectionString, string account, string user = null, bool resume = false)
         {
-            AssertDbOwnerButNotDbo(connectionString, user);
-            var pending = Pending(connectionString);
+            AssertRunsAs(connectionString, account, user);
+            var pending = Pending(connectionString, resume);
             var rows = Rows(connectionString);
+            // WidenCopilotInteractionIds keeps its progress here, and drops it when it finishes.
+            if (resume) rows.RemoveAll(t => t.Table == "[dbo].[copilot_interaction_id_upgrade]");
             var output = InitDb(connectionString, user);
             foreach (var line in output.Where(l => l.Contains("MigrationOutcome"))) Console.WriteLine(line);
             foreach (var migration in pending)
@@ -129,9 +149,9 @@ namespace Tests.UnitTests
             AssertSame(schema, Schema(connectionString), "Running the upgrade again changed the schema.");
         }
 
-        private static void UpgradeWithTheManualScripts(string connectionString, string user = null)
+        private static void UpgradeWithTheManualScripts(string connectionString, string account, string user = null)
         {
-            AssertDbOwnerButNotDbo(connectionString, user);
+            AssertRunsAs(connectionString, account, user);
             var pending = Pending(connectionString);
             var rows = Rows(connectionString);
             foreach (var migration in pending)
@@ -184,12 +204,12 @@ namespace Tests.UnitTests
 
         private static string ExecuteAs(string user) => user == null ? string.Empty : $"EXECUTE AS USER = N'{user.Replace("'", "''")}'; ";
 
-        /// <summary>dbo is exempt from every DENY, so an upgrade that ran as dbo would prove nothing about other accounts.</summary>
-        private static void AssertDbOwnerButNotDbo(string connectionString, string user)
+        /// <summary>dbo is exempt from every DENY, so an upgrade that ran as dbo proves nothing about other accounts.</summary>
+        private static void AssertRunsAs(string connectionString, string account, string user)
         {
-            var account = Query(connectionString, "SELECT USER_NAME(), IS_ROLEMEMBER(N'db_owner');", r => (Name: r.GetString(0), IsOwner: r.GetInt32(1)), user).Single();
-            Assert.AreNotEqual("dbo", account.Name, "The upgrade has to run as an account that is not dbo.");
-            Assert.AreEqual(1, account.IsOwner, "The account is not a member of db_owner.");
+            var actual = Query(connectionString, "SELECT USER_NAME(), IS_ROLEMEMBER(N'db_owner');", r => (Name: r.GetString(0), IsOwner: r.GetInt32(1)), user).Single();
+            Assert.AreEqual(account == "DBO", actual.Name == "dbo", $"This run is for {account}, but its account is {(actual.Name == "dbo" ? "" : "not ")}dbo.");
+            Assert.AreEqual(1, actual.IsOwner, "The account is not a member of db_owner.");
         }
 
         private static string MigrationsDirectory()
@@ -321,7 +341,10 @@ UNION ALL SELECT CONCAT(N'migration ', MigrationId) FROM dbo.__MigrationHistory;
             var db = ScratchDatabase.Create(purpose);
             try
             {
-                Migrator(db.ConnectionString).Update(PreviousStableMigrationId);
+                var migrator = Migrator(db.ConnectionString);
+                if (migrator.GetLocalMigrations().OrderBy(id => id, StringComparer.Ordinal).Last() == PreviousStableMigrationId)
+                    Assert.Inconclusive($"There is no migration after {PreviousStableMigrationId}, so there is no upgrade to test. If this release has migrations, that is not the previous stable's.");
+                migrator.Update(PreviousStableMigrationId);
                 FillEveryTable(db.ConnectionString);
                 return db;
             }
@@ -483,11 +506,13 @@ WHERE c.is_identity = 0 AND c.is_computed = 0 AND TYPE_NAME(c.system_type_id) <>
         private static List<string> Applied(string connectionString) =>
             Query(connectionString, "SELECT MigrationId FROM dbo.__MigrationHistory;", r => r.GetString(0)).OrderBy(id => id, StringComparer.Ordinal).ToList();
 
-        private static List<string> Pending(string connectionString)
+        private static List<string> Pending(string connectionString, bool resume = false)
         {
             var applied = Applied(connectionString);
-            Assert.AreEqual(PreviousStableMigrationId, applied.Last(), "The database is not at the previous stable release's schema.");
-            return Migrator(connectionString).GetLocalMigrations().Except(applied).OrderBy(id => id, StringComparer.Ordinal).ToList();
+            if (!resume) Assert.AreEqual(PreviousStableMigrationId, applied.Last(), "The database is not at the previous stable release's schema.");
+            var pending = Migrator(connectionString).GetLocalMigrations().Except(applied).OrderBy(id => id, StringComparer.Ordinal).ToList();
+            Assert.AreNotEqual(0, pending.Count, "The database is already up to date, so this run would prove nothing.");
+            return pending;
         }
 
         private static string Unpooled(string connectionString) => new SqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString;

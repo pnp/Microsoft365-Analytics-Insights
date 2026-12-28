@@ -157,8 +157,9 @@ For anything touching migrations, additionally prove **convergence**: put the da
 partially-applied state, re-run, and assert it repairs itself and stamps exactly once.
 
 Then check that the release has proved its **upgrade from the previous published stable**, signed in with
-SQL authentication and with Microsoft Entra authentication, as a `db_owner` member that is not `dbo`, on
-LocalDB and on Azure SQL (`.github/copilot-instructions.md` → *Releases*). A missing sign-in is a BLOCKER.
+SQL authentication and with Microsoft Entra authentication, each as `dbo` and as a `db_owner` member that is
+not `dbo`, on LocalDB (SQL only) and on Azure SQL (`.github/copilot-instructions.md` → *Releases*). A missing
+combination is a BLOCKER.
 Stable build 1875 passed every test and two critique rounds, then failed on a real Azure SQL database:
 every run had been made as `dbo`, on LocalDB.
 
