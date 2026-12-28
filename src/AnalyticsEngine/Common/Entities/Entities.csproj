@@ -166,6 +166,13 @@
     </EmbeddedResource>
     <None Include="Migrations\202612221200001_WidenCopilotInteractionIds.manual.sql" />
     <None Include="Migrations\202612221200001_WidenCopilotInteractionIds.sizing.sql" />
+    <Compile Update="Migrations\202612281700001_IndexCopilotPromptSentiment.Designer.cs">
+      <DependentUpon>202612281700001_IndexCopilotPromptSentiment.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612281700001_IndexCopilotPromptSentiment.resx">
+      <DependentUpon>202612281700001_IndexCopilotPromptSentiment.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612281700001_IndexCopilotPromptSentiment.manual.sql" />
     <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
       <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
     </Compile>
