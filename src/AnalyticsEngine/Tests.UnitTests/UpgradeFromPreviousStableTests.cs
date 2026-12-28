@@ -41,10 +41,10 @@ namespace Tests.UnitTests
     public class UpgradeFromPreviousStableTests
     {
         /// <summary>
-        /// The newest migration in the previous published stable release (build 1871). Update it once a stable release is
+        /// The newest migration in the previous published stable release (build 1876). Update it once a stable release is
         /// published. Until then the test starts from an older release, so it still covers every newer migration.
         /// </summary>
-        private const string PreviousStableMigrationId = "202612161500001_ExplainConversationAppMatches";
+        private const string PreviousStableMigrationId = "202612221200001_WidenCopilotInteractionIds";
 
         [DataTestMethod]
         [DataRow("DBO")]
@@ -341,7 +341,10 @@ UNION ALL SELECT CONCAT(N'migration ', MigrationId) FROM dbo.__MigrationHistory;
             var db = ScratchDatabase.Create(purpose);
             try
             {
-                Migrator(db.ConnectionString).Update(PreviousStableMigrationId);
+                var migrator = Migrator(db.ConnectionString);
+                if (migrator.GetLocalMigrations().OrderBy(id => id, StringComparer.Ordinal).Last() == PreviousStableMigrationId)
+                    Assert.Inconclusive($"There is no migration after {PreviousStableMigrationId}, so there is no upgrade to test. If this release has migrations, that is not the previous stable's.");
+                migrator.Update(PreviousStableMigrationId);
                 FillEveryTable(db.ConnectionString);
                 return db;
             }
