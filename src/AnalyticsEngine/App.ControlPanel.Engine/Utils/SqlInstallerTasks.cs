@@ -245,8 +245,10 @@ namespace App.ControlPanel.Engine.InstallerTasks
             if (estimate == null) return;
             if (estimate.Resuming)
             {
-                _logger.LogWarning("UpgradeDeployment: stage=preflight migration={Migration} outcome=CheckpointFound; the 64-bit interaction ID upgrade has started but not finished. " +
-                    "Copilot interaction writes may be blocked. Keep the write guards in place. This run will attempt to finish the upgrade.", MigrationFailureAdvice.WideInteractionIdsMigration);
+                // Not a warning: the install summary repeats those at the end, when this run has finished the upgrade. If it
+                // can't, the failure says so itself.
+                _logger.LogInformation("UpgradeDeployment: stage=preflight migration={Migration} outcome=CheckpointFound; an earlier run started the 64-bit interaction ID upgrade and did not finish it. " +
+                    "This run carries on from there. Until it has finished, Copilot interaction writes may be blocked: keep the write guards in place.", MigrationFailureAdvice.WideInteractionIdsMigration);
                 return;
             }
 
@@ -398,9 +400,9 @@ namespace App.ControlPanel.Engine.InstallerTasks
                     ex is UnauthorizedAccessException || ex is System.Security.SecurityException)
                 {
                     CancellationToken.ThrowIfCancellationRequested();
-                    _logger.LogWarning("Downloaded installer launch failed: operation={Operation} exceptionType={ExceptionType} nativeError={NativeError}. " +
-                        "The executable could not be started; check Windows application-control policy and file permissions. No command arguments are logged.",
-                        param, ex.GetType().Name, (ex as System.ComponentModel.Win32Exception)?.NativeErrorCode);
+                    var nativeError = (ex as System.ComponentModel.Win32Exception)?.NativeErrorCode;
+                    _logger.LogWarning("Downloaded installer launch failed: operation={Operation} exceptionType={ExceptionType} nativeError={NativeError}. {Advice} No command arguments are logged.",
+                        param, ex.GetType().Name, nativeError, LaunchFailureAdvice(nativeError));
                     return new ChildResult { FailedToStart = true };
                 }
                 proc.BeginOutputReadLine();
@@ -417,6 +419,11 @@ namespace App.ControlPanel.Engine.InstallerTasks
                 };
             }
         }
+
+        // ERROR_VIRUS_INFECTED and ERROR_VIRUS_DELETED. The same file can start for one operation and be refused for the next.
+        private static string LaunchFailureAdvice(int? nativeError) => nativeError == 225 || nativeError == 226
+            ? "Windows reports that antivirus software blocked the file. Look up the detection in its protection history (Windows Security, or the Microsoft Defender portal) and ask your security team to review it."
+            : "The executable could not be started; check Windows application-control policy and file permissions.";
 
         internal virtual void StartChildProcess(Process process) => process.Start();
 

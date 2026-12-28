@@ -24,6 +24,8 @@ namespace Tests.UnitTests.InstallTests
         [DataRow(true, false, 1260)]
         [DataRow(false, true, 577)]
         [DataRow(false, false, 5)]
+        [DataRow(true, true, 225)]
+        [DataRow(false, true, 226)]
         public async Task BlockedDownloadedInstaller_ContinuesDeploymentAndRemovesWebJobsPause(
             bool upgradeSchema, bool installContent, int nativeError)
         {
@@ -58,6 +60,17 @@ namespace Tests.UnitTests.InstallTests
                 Assert.AreEqual(upgradeSchema, logger.Lines.Any(l => l.Level == LogLevel.Error && l.Message.Contains("Database initialisation did not run")));
                 Assert.IsFalse(logger.Lines.Any(l => l.Level == LogLevel.Critical));
                 Assert.IsFalse(logger.Lines.Any(l => l.Message.Contains("synthetic-password")));
+                // The install summary keeps only the first 240 characters of a warning, so the cause has to come early.
+                var summary = new InstallSummary();
+                foreach (var line in logger.Lines) summary.Capture(line.Level, line.Message);
+                var launchFailures = summary.Entries.Where(e => e.Message.Contains("nativeError=")).ToList();
+                Assert.IsTrue(launchFailures.Count > 0);
+                var antivirus = nativeError == 225 || nativeError == 226;
+                foreach (var failure in launchFailures)
+                {
+                    Assert.AreEqual(antivirus, failure.Message.Contains("antivirus"), failure.Message);
+                    Assert.AreEqual(!antivirus, failure.Message.Contains("application-control policy"), failure.Message);
+                }
                 if (upgradeSchema)
                 {
                     Assert.IsFalse(logger.Lines.Any(l => l.Message.Contains("outcome=Succeeded")));

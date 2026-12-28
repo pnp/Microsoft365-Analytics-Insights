@@ -443,6 +443,13 @@ namespace Tests.UnitTests
                             "RAISERROR('Contoso: outcome=Failed step=repoint pass=1 batch=0 sqlError=50001', 10, 1) WITH NOWAIT; THROW 50001, 'Synthetic collision', 1;"));
                         Assert.AreEqual(50001, error.Number, "Forwarding diagnostics must never turn SQL errors into successful commands.");
                         Assert.IsTrue(messages.Any(m => m.Contains("MigrationSqlProgress: severity=Error") && m.Contains("step=repoint")));
+
+                        context.Database.ExecuteSqlCommand(System.Data.Entity.TransactionalBehavior.DoNotEnsureTransaction,
+                            "SET ANSI_WARNINGS ON; DECLARE @total bigint; SELECT @total = SUM(v) FROM (VALUES (CONVERT(bigint, 1)), (NULL)) AS t(v); " +
+                            "RAISERROR('Contoso warning: retrying offline', 0, 1) WITH NOWAIT;");
+                        StringAssert.Contains(messages.Single(m => m.Contains("sqlError=8153")), "severity=Information",
+                            "SQL Server says this whenever a total skips a NULL. It is nothing for an operator to act on.");
+                        StringAssert.Contains(messages.Single(m => m.Contains("Contoso warning")), "severity=Warning");
                     }
                     using (var reached = new ManualResetEventSlim())
                     using (var progress = new MigrationProgressInterceptor(db.ConnectionString, message =>
