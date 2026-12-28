@@ -2327,18 +2327,40 @@ OPTION (MAXRECURSION {State.UsageReportCoverageStore.MaximumDays});";
         /// </summary>
         public static string TopResourceTypesSql()
         {
+            var label = "ISNULL(rt.name, '" + Copilot.CopilotAccessedResourceTaxonomy.UnknownTypeLabel + "')";
+
+            // Counts every reference in the window, then subtracts the repeats, found from the duplicate
+            // records' side. Testing each reference as it was counted timed out: the optimiser could not tell
+            // how few needed the test, and at long windows indexed the whole resources table in tempdb.
             return
-                "SELECT TOP (@top) ISNULL(rt.name, '" + Copilot.CopilotAccessedResourceTaxonomy.UnknownTypeLabel + "') AS Label,\r\n" +
-                "       CAST(COUNT_BIG(*) AS float) AS Value\r\n" +
-                "FROM dbo.copilot_event_accessed_resources AS ar\r\n" +
-                "JOIN dbo.copilot_chats AS c ON c.event_id = ar.copilot_chat_id\r\n" +
-                "LEFT JOIN dbo.copilot_event_accessed_resource_types AS rt ON rt.id = ar.resource_type_id\r\n" +
+                "WITH all_rows AS (\r\n" +
+                "    SELECT ar.resource_type_id, COUNT_BIG(*) AS resources\r\n" +
+                "    FROM dbo.copilot_chats AS c\r\n" +
+                "    JOIN dbo.copilot_event_accessed_resources AS ar ON ar.copilot_chat_id = c.event_id\r\n" +
+                "    WHERE c.time_stamp >= @from AND c.time_stamp < @toExclusive\r\n" +
+                "    GROUP BY ar.resource_type_id),\r\n" +
                 // Both audit records of one turn can list the same resource (a web-search result on both records
                 // of a Microsoft 365 Copilot pair, #699); it was one access, so it counts once.
-                Copilot.CopilotTurnSql.ResourceTurnJoin("c", "ar_dup") + "\r\n" +
-                "WHERE c.time_stamp >= @from\r\n  AND c.time_stamp < @toExclusive\r\n" +
-                "  AND " + Copilot.CopilotTurnSql.ResourceCountedOnce("ar", "ar_dup") + "\r\n" +
-                "GROUP BY ISNULL(rt.name, '" + Copilot.CopilotAccessedResourceTaxonomy.UnknownTypeLabel + "')\r\n" +
+                "repeated_rows AS (\r\n" +
+                "    SELECT ar.resource_type_id, COUNT_BIG(*) AS resources\r\n" +
+                $"    FROM {Copilot.CopilotTurnSql.DuplicatesTable} AS ar_dup\r\n" +
+                "    JOIN dbo.copilot_chats AS c ON c.event_id = ar_dup.event_id AND c.time_stamp = ar_dup.time_stamp\r\n" +
+                // Few records are duplicates, so seek their resources rather than read the whole table again.
+                "    JOIN dbo.copilot_event_accessed_resources AS ar WITH (FORCESEEK) ON ar.copilot_chat_id = c.event_id\r\n" +
+                "    WHERE ar_dup.time_stamp >= @from AND ar_dup.time_stamp < @toExclusive\r\n" +
+                "      AND " + Copilot.CopilotTurnSql.ResourceRepeated("ar", "ar_dup") + "\r\n" +
+                "    GROUP BY ar.resource_type_id),\r\n" +
+                "net_rows AS (\r\n" +
+                "    SELECT resource_type_id, resources FROM all_rows\r\n" +
+                "    UNION ALL\r\n" +
+                "    SELECT resource_type_id, -resources FROM repeated_rows)\r\n" +
+                $"SELECT TOP (@top) {label} AS Label,\r\n" +
+                "       CAST(SUM(b.resources) AS float) AS Value\r\n" +
+                "FROM net_rows AS b\r\n" +
+                "LEFT JOIN dbo.copilot_event_accessed_resource_types AS rt ON rt.id = b.resource_type_id\r\n" +
+                $"GROUP BY {label}\r\n" +
+                // A type whose every reference was a repeat nets to zero, and must not be listed.
+                "HAVING SUM(b.resources) > 0\r\n" +
                 "ORDER BY Value DESC\r\n" +
                 "OPTION (RECOMPILE);";
         }

@@ -78,22 +78,32 @@ namespace Common.Entities.Copilot
 
         /// <summary>
         /// True unless the accessed-resource row <paramref name="resourceAlias"/> is on an extra record of a turn
-        /// (joined by <see cref="ResourceTurnJoin"/> as <paramref name="duplicateAlias"/>) and the turn already
-        /// has the same resource - the same id, name, site, type, label, action and list item - on a record
-        /// that comes first: the record the turn is counted on, then the turn's other extra records in
+        /// (joined by <see cref="ResourceTurnJoin"/> as <paramref name="duplicateAlias"/>) and is
+        /// <see cref="ResourceRepeated"/> there.
+        /// </summary>
+        /// <remarks>
+        /// Suits a query already narrowed to few rows, such as one person's. Over everybody's rows the
+        /// <c>OR</c> stops the optimiser estimating how few reach the check, so count every row and subtract
+        /// the <see cref="ResourceRepeated"/> ones instead, as the Copilot Adoption resource types query does.
+        /// </remarks>
+        public static string ResourceCountedOnce(string resourceAlias, string duplicateAlias)
+        {
+            return $"({duplicateAlias}.event_id IS NULL OR NOT {ResourceRepeated(resourceAlias, duplicateAlias)})";
+        }
+
+        /// <summary>
+        /// True when the turn of the extra record <paramref name="duplicateAlias"/> already has the same resource
+        /// as <paramref name="resourceAlias"/> - the same id, name, site, type, label, action and list item - on a
+        /// record that comes first: the record the turn is counted on, then the turn's other extra records in
         /// <c>event_id</c> order. Both records of a Microsoft 365 Copilot pair can list the same web-search
         /// result, and it is one access, so it counts once; a resource only one record lists is counted.
         /// </summary>
-        /// <remarks>
-        /// Only rows on an extra record reach the NOT EXISTS (the <c>IS NULL</c> branch short-circuits every
-        /// other row), and it seeks <c>IX_copilot_event_accessed_resources_dedup</c> on the full tuple.
-        /// </remarks>
-        public static string ResourceCountedOnce(string resourceAlias, string duplicateAlias)
+        public static string ResourceRepeated(string resourceAlias, string duplicateAlias)
         {
             var r = resourceAlias;
             var d = duplicateAlias;
             return
-                $"({d}.event_id IS NULL OR NOT EXISTS (\r\n" +
+                "EXISTS (\r\n" +
                 "      SELECT 1\r\n" +
                 "      FROM (SELECT " + d + ".counted_event_id AS event_id\r\n" +
                 "            UNION ALL\r\n" +
@@ -106,7 +116,7 @@ namespace Common.Entities.Copilot
                 "                    INTERSECT\r\n" +
                 $"                    SELECT {r}.resource_id_id, {r}.resource_name_id, {r}.resource_site_url_id,\r\n" +
                 $"                           {r}.resource_type_id, {r}.sensitivity_label_id, {r}.action_id,\r\n" +
-                $"                           {r}.list_item_unique_id_id)))";
+                $"                           {r}.list_item_unique_id_id))";
         }
     }
 }

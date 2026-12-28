@@ -2614,7 +2614,7 @@ namespace Tests.UnitTests
                 db.Execute(
                     @"INSERT INTO dbo.users (id, user_name, account_enabled) VALUES (1, N'a@contoso.com', 1);
                       INSERT INTO dbo.copilot_event_accessed_resource_types (id, name)
-                          VALUES (1, N'WebSearchQuery'), (2, N'docx');");
+                          VALUES (1, N'WebSearchQuery'), (2, N'docx'), (3, N'xlsx');");
 
                 var turn = DateTime.UtcNow.Date.AddDays(-2).AddHours(9);
                 var runtime = SeedCopilotInteractionAtReturningId(db, 1, turn, "m365copilot", agentId: 1);
@@ -2623,22 +2623,31 @@ namespace Tests.UnitTests
                 MarkDuplicate(db, runtime, client, 1);
                 MarkDuplicate(db, echo, client, 2);
 
+                // A turn across the start of the window: counted just before it, with an extra record just inside.
+                var from = DateTime.UtcNow.Date.AddDays(-28);
+                var earlierCounted = SeedCopilotInteractionAtReturningId(db, 1, from.AddSeconds(-2), "Office", agentId: 1);
+                var laterExtra = SeedCopilotInteractionAtReturningId(db, 1, from.AddSeconds(3), "m365copilot", agentId: 1);
+                MarkDuplicate(db, laterExtra, earlierCounted, 1);
+
                 db.Execute(
                     $@"INSERT INTO dbo.copilot_event_accessed_resources (copilot_chat_id, resource_id_id, resource_type_id, action_id) VALUES
                            ('{runtime}', 10, 1, 1), ('{client}', 10, 1, 1), ('{echo}', 10, 1, 1),
                            ('{runtime}', 11, 2, 1), ('{echo}', 11, 2, 1),
-                           ('{runtime}', 12, 1, 1);");
+                           ('{runtime}', 12, 1, 1),
+                           ('{earlierCounted}', 13, 3, 1), ('{laterExtra}', 13, 3, 1);");
 
                 var rows = Query<CopilotAdoptionService.CategoryQueryRow>(
                     db,
                     CopilotAdoptionSql.TopResourceTypesSql(),
-                    new SqlParameter("@from", DateTime.UtcNow.Date.AddDays(-28)),
+                    new SqlParameter("@from", from),
                     new SqlParameter("@top", 10));
 
                 Assert.AreEqual(2d, rows.Single(r => r.Label == "WebSearchQuery").Value,
                     "Resource 10 is listed on all three records of the turn and counts once; resource 12 is only on the runtime record.");
                 Assert.AreEqual(1d, rows.Single(r => r.Label == "docx").Value,
                     "Resource 11 is on the two extra records only, and still counts once.");
+                Assert.IsFalse(rows.Any(r => r.Label == "xlsx"),
+                    "Its one access is counted on the record before the window, so the type is not listed, not even as zero.");
             }
         }
 
@@ -3087,7 +3096,10 @@ namespace Tests.UnitTests
                       resource_type_id int NULL,
                       sensitivity_label_id int NULL,
                       action_id int NULL,
-                      list_item_unique_id_id int NULL);");
+                      list_item_unique_id_id int NULL);
+
+                  CREATE NONCLUSTERED INDEX IX_copilot_chat_id
+                      ON dbo.copilot_event_accessed_resources (copilot_chat_id);");
         }
 
         private static void SeedCopilotInteraction(
