@@ -201,7 +201,10 @@ BEGIN
             + CASE @fact
                 WHEN 'hits' THEN N' AND NOT EXISTS (SELECT 1 FROM dbo.hits_clicked_elements c WITH (HOLDLOCK) WHERE c.hit_id = t.id AND c.[timestamp] >= @cutoff)'
                 WHEN 'copilot_agent_catalog_import_log' THEN N' AND NOT EXISTS (SELECT 1 FROM dbo.copilot_agent_packages p WHERE p.import_run_id = t.run_id)'
-                WHEN 'license_refresh_runs' THEN N' AND NOT EXISTS (SELECT 1 FROM dbo.user_license_history h WHERE h.from_refresh_run_id = t.id OR h.to_refresh_run_id = t.id)
+                -- Diagnostics and licence reconciliation use these bounds even when every run has expired.
+                WHEN 'license_refresh_runs' THEN N' AND t.completed_utc > (SELECT MIN(completed_utc) FROM dbo.license_refresh_runs)
+                    AND t.completed_utc < (SELECT MAX(completed_utc) FROM dbo.license_refresh_runs)
+                    AND NOT EXISTS (SELECT 1 FROM dbo.user_license_history h WHERE h.from_refresh_run_id = t.id OR h.to_refresh_run_id = t.id)
                     AND NOT EXISTS (SELECT 1 FROM dbo.license_seat_count_history s WHERE s.refresh_run_id = t.id)'
                 ELSE N'' END + N'; SET @removed = @@ROWCOUNT;';
         EXEC sys.sp_executesql @sql, N'@batch int, @cutoff date, @removed int OUTPUT', @batch, @cutoff, @removed OUTPUT;
@@ -217,6 +220,12 @@ SELECT CASE WHEN EXISTS (SELECT 1 FROM @work) THEN 'partial' ELSE 'completed' EN
 '@
 
 $SqlCmdWeekly = @"
+-- Keep the session lock, but never run IndexOptimize inside an interrupted cleanup batch.
+IF @@TRANCOUNT > 0 ROLLBACK;
+SET LOCK_TIMEOUT -1;
+SET DEADLOCK_PRIORITY NORMAL;
+SET XACT_ABORT OFF;
+
 -- Maintain EVERY index + all statistics across the database. Ola's IndexOptimize
 -- only touches indexes above the fragmentation thresholds, so after the first
 -- pass the weekly run is cheap. @TimeLimit stops it gracefully within the
@@ -268,6 +277,7 @@ switch ($MaintenanceType.ToLower()) {
 }
 
 $started = $false
+$cleanupError = $null
 try {
     $DatabaseConnection.Open()
     $Cmd = New-Object system.Data.SqlClient.SqlCommand
@@ -285,13 +295,24 @@ IF @@ROWCOUNT <> 1 THROW 51000, 'Missing database maintenance policy.', 1;
         $started = $true
         $Cmd.CommandTimeout = 1020
         $Cmd.CommandText = $SqlCleanup
-        $cleanup = $Cmd.ExecuteScalar()
-        Write-Output "History cleanup: $cleanup"
+        try {
+            $cleanup = $Cmd.ExecuteScalar()
+            Write-Output "History cleanup: $cleanup"
+        }
+        catch {
+            if ($DatabaseConnection.State -ne 'Open') { throw }
+            $cleanupError = $_
+            Write-Warning 'History cleanup failed. Continuing with index and statistics maintenance.'
+        }
         $Cmd.CommandTimeout = 9400
     }
 
     $Cmd.CommandText = $SqlCmd
     $Cmd.ExecuteNonQuery() | Out-Null
+    if ($cleanupError) {
+        Write-Output 'Index maintenance completed, but history cleanup failed.'
+        throw $cleanupError
+    }
     if ($started) {
         $Cmd.CommandText = "UPDATE dbo.database_maintenance SET last_completed_utc = SYSUTCDATETIME(), last_result = @result WHERE id = 1"
         $Cmd.Parameters.Add('@result', [System.Data.SqlDbType]::VarChar, 20).Value = $cleanup

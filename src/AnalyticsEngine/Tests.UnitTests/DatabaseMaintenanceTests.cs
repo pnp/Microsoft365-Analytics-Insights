@@ -4,6 +4,7 @@ using AnalyticsWeb::Web.AnalyticsWeb.Controllers;
 using App.ControlPanel.Engine;
 using App.ControlPanel.Engine.Models;
 using Common.Entities;
+using Common.Entities.Licences;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
@@ -71,6 +72,10 @@ UPDATE dbo.database_maintenance SET cleanup_enabled = 0, retention_days = 90;
 DECLARE @cutoff date = DATEADD(day,-90,CONVERT(date,SYSUTCDATETIME())), @old datetime = '20010101';
 INSERT dbo.users(user_name, created_utc) VALUES ('reader@contoso.example', @old);
 DECLARE @user int = SCOPE_IDENTITY();
+INSERT dbo.license_refresh_runs(completed_utc) VALUES (@old), ('20010201'), ('20010301');
+INSERT dbo.license_types(name,sku_id) VALUES (N'Contoso',N'CONTOSO');
+INSERT dbo.user_license_history(user_id,license_type_id,valid_from_utc,from_source)
+VALUES (@user,SCOPE_IDENTITY(),'20010201',0);
 INSERT dbo.teams_user_activity_log(user_id,[date],private_chat_count,team_chat_count,calls_count,meetings_count)
 VALUES (@user,DATEADD(second,-1,CAST(@cutoff AS datetime)),0,0,0,0), (@user,@cutoff,0,0,0,0);
 INSERT dbo.import_log(import_message, contents, machine_name, time_stamp)
@@ -106,6 +111,12 @@ INSERT profiling.ActivitiesWeekly(user_id,MetricDate,Metric,[Sum]) VALUES (@user
                 Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.teams_user_activity_log WHERE [date] = (SELECT pruned_before FROM dbo.database_maintenance)"));
                 Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.teams_user_activity_log"));
                 Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.users WHERE user_name='reader@contoso.example'"));
+                Assert.AreEqual(2, db.Scalar("SELECT COUNT(*) FROM dbo.license_refresh_runs"), "Keep the tracking start and latest refresh, even if both expired.");
+                var trackingBegan = (DateTime)db.Scalar("SELECT MIN(completed_utc) FROM dbo.license_refresh_runs");
+                var repaired = (DateTime)db.Scalar("SELECT valid_from_utc FROM dbo.user_license_history WHERE from_source = 0");
+                Assert.IsFalse(LicenceHistorySources.HeldBeforeTrackingBegan(0, repaired, trackingBegan));
+                Assert.AreEqual(new DateTime(2001, 1, 1), trackingBegan);
+                Assert.AreEqual(new DateTime(2001, 3, 1), db.Scalar("SELECT MAX(completed_utc) FROM dbo.license_refresh_runs"));
                 Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.audit_events"));
                 Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.event_meta_general"));
                 Assert.AreEqual(1, db.Scalar("SELECT COUNT(*) FROM dbo.copilot_tool_executions WHERE copilot_chat_id IS NULL"));
