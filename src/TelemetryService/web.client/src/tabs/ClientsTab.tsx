@@ -33,6 +33,7 @@ const useStyles = makeStyles({
     },
     search: { minWidth: '260px' },
     count: { color: tokens.colorNeutralForeground3 },
+    clientsTable: { tableLayout: 'auto' },
     mono: {
         fontFamily: tokens.fontFamilyMonospace,
         fontSize: tokens.fontSizeBase200,
@@ -222,6 +223,7 @@ export default function ClientsTab({ clients, onSaveAnnotation }: {
 
             <Surface>
                 <SortableTable
+                    className={styles.clientsTable}
                     items={filtered}
                     columns={columns}
                     rowKey={c => c.anonClientId}
