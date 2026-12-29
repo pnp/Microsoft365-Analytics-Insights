@@ -260,32 +260,39 @@ namespace Common.Entities.CopilotAdoption
             CopilotAdoptionSummary summary, AgentEstateSummary source, Func<AgentEstateSummary> estate, Func<CopilotAdoptionSummary> writable, int minPeople)
         {
             var rows = source.Agents ?? new List<AgentUsageRow>();
+            // The inventory is capped, but the period totals are not. Treat an unknown tail as
+            // one withheld person in each window, even when every returned agent is large.
+            var capped = rows.Count >= (summary.Options?.MaxAgents ?? CopilotAdoptionOptions.Default.MaxAgents);
             var users = rows.Select(a => a.Users ?? 0).ToList();
+            if (capped) users.Add(1);
             var withheld = users.Select(n => SmallPopulations.IsSmall(n, minPeople)).ToArray();
             SmallPopulations.WithholdOverlappingComplement(users, withheld, minPeople);
 
             // Period use whose people were not counted cannot be shown to be about enough of them.
             var periodUsers = rows.Select(a => a.WindowUsers ?? (a.WindowInteractions > 0 && a.Users > 0 ? 1 : 0)).ToList();
+            if (capped) periodUsers.Add(1);
             var periodWithheld = periodUsers.Select((n, i) => withheld[i] || SmallPopulations.IsSmall(n, minPeople)).ToArray();
             SmallPopulations.WithholdOverlappingComplement(periodUsers, periodWithheld, minPeople);
 
             var floored = rows.Select((a, i) =>
             {
-                if (withheld[i]) return a.WithoutFigures();
-                var row = periodWithheld[i] ? a.WithoutPeriodFigures() : a;
                 var licensed = a.LicensedUsers ?? 0;
-                return SmallPopulations.IsSmall(licensed, minPeople) || SmallPopulations.IsSmall(users[i] - licensed, minPeople)
-                    ? row.WithoutLicensedUsers()
-                    : row;
+                return a.ForReaderWithoutPii(withheld[i], periodWithheld[i],
+                    SmallPopulations.IsSmall(licensed, minPeople) || SmallPopulations.IsSmall(users[i] - licensed, minPeople));
             }).ToList();
-            if (!floored.Where((a, i) => !ReferenceEquals(a, rows[i])).Any()) return;
+            if (floored.Count == 0) return;
+
+            var copy = estate();
+            if (!withheld.Any(w => w) && !periodWithheld.Any(w => w))
+            {
+                copy.Agents = floored;
+                return;
+            }
 
             var shown = floored.Where(a => a.FiguresWithheld != true).ToList();
-            var copy = estate();
             copy.Agents = shown
                 .Concat(floored.Where(a => a.FiguresWithheld == true).OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ThenBy(a => a.AgentId))
                 .ToList();
-            if (!withheld.Any(w => w) && !periodWithheld.Any(w => w)) return;
 
             copy.AgentsWithheld = true;
             copy.UsageByAgent = shown
@@ -458,8 +465,8 @@ namespace Common.Entities.CopilotAdoption
         /// there, and on the next smallest group while everybody's figure less the groups shown would be about that few.
         /// </summary>
         /// <remarks>
-        /// How many people have a seat, are active, have a habit or never used it stays: a count of people is not what any of
-        /// them did. The department views answer together, because a figure withheld in one is given back by another that
+        /// Seat and active headcounts stay, but habit and suggested actions describe what those people did.
+        /// The department views answer together, because a figure withheld in one is given back by another that
         /// shows it, and so do the two by country. Run last: it reads the rows the other floors left.
         /// </remarks>
         internal static void WithholdAveragesOfFewActivePeople(CopilotAdoptionSummary summary, Func<CopilotAdoptionSummary> writable, int minPeople)
@@ -482,6 +489,8 @@ namespace Common.Entities.CopilotAdoption
                 .Concat(Groups(summary.CombinedByDepartment?.Where(r => r?.LicensedUsers != null), r => r.Segment, r => r.LicensedAuditActivePeople)));
             var fluent = PeopleByGroup(Groups(summary.CoworkByDepartment, r => r.Segment, r => r.FluentPeople));
             var usingAgents = PeopleByGroup(Groups(summary.CoworkByDepartment, r => r.Segment, r => r.AgentUplifts));
+            var coordinating = PeopleByGroup(Groups(summary.CoworkByDepartment, r => r.Segment, r => r.CoordinationPeople));
+            var load = GroupsOfFewPeople(minPeople, null, (summary.CoworkCoordinationPeople, coordinating));
 
             var scores = GroupsOfFewPeople(minPeople, null, (summary.ActiveUsers, active), (summary.CoworkFluentPeople, fluent));
             var interactions = GroupsOfFewPeople(minPeople, null, (summary.AuditActiveUsers, audited));
@@ -513,29 +522,48 @@ namespace Common.Entities.CopilotAdoption
             {
                 var copy = (T)row.CloneSegment();
                 copy.AverageAdoptionScore = null;
+                copy.HabitualUsers = null;
+                if (copy is AccountabilityRollupRow actions)
+                {
+                    actions.ReclaimableSeats = actions.ReclaimCertainSeats = actions.ReclaimProbableSeats = null;
+                    actions.ReclaimReviewSeats = actions.ReclaimExcludedUsers = null;
+                    actions.ReclaimUsers = actions.ReengageUsers = actions.CoachUsers = actions.BroadenUsers = null;
+                    actions.GrowUsers = actions.SustainUsers = actions.AdvocateUsers = null;
+                    actions.ReviewUsers = actions.ExcludedUsers = actions.OpportunityUsers = null;
+                }
                 return copy;
             }
 
             Replace(summary.AdoptionByDepartment, r => r.Segment, scores, WithoutScore, (copy, rows) => copy.AdoptionByDepartment = rows);
-            Replace(summary.HabitByDepartment, r => r.Segment, scores, WithoutScore, (copy, rows) => copy.HabitByDepartment = rows);
+            // A withheld value must not still rank its group between two visible values.
+            Replace(summary.HabitByDepartment, r => r.Segment, scores, WithoutScore, (copy, rows) =>
+                copy.HabitByDepartment = rows.OrderBy(r => !r.HabitualUsers.HasValue).ThenBy(r => r.HabitualUsers / (double)r.LicensedUsers)
+                    .ThenByDescending(r => r.LicensedUsers).ThenBy(r => r.Segment, StringComparer.OrdinalIgnoreCase).ToList());
             Replace(summary.AdoptionByCountry, r => r.Segment, countries, WithoutScore, (copy, rows) => copy.AdoptionByCountry = rows);
-            Replace(summary.AccountabilityRollup, r => r.Segment, units, WithoutScore, (copy, rows) => copy.AccountabilityRollup = rows);
+            Replace(summary.AccountabilityRollup, r => r.Segment, units, WithoutScore, (copy, rows) =>
+                copy.AccountabilityRollup = rows.OrderByDescending(r => r.OpportunityUsers).ThenByDescending(r => r.ReclaimableSeats)
+                    .ThenByDescending(r => r.NeverUsedUsers).ThenBy(r => r.Segment, StringComparer.OrdinalIgnoreCase).ToList());
             Replace(summary.CombinedByDepartment, r => r.Segment, interactions, row =>
             {
                 var copy = row.Clone();
                 copy.InteractionsPerLicensedUser = null;
                 return copy;
             }, (copy, rows) => copy.CombinedByDepartment = rows);
-            Replace(summary.CoworkByDepartment, r => r.Segment, fluency, row =>
+            var quadrantHidden = Withheld();
+            quadrantHidden.UnionWith(fluency);
+            quadrantHidden.UnionWith(load);
+            Replace(summary.CoworkByDepartment, r => r.Segment, quadrantHidden, row =>
             {
                 var copy = row.Clone();
-                copy.AverageFluency = null;
+                if (fluency.Contains(Key(row.Segment))) copy.AverageFluency = null;
+                if (load.Contains(Key(row.Segment))) copy.AverageCoordinationLoad = null;
                 return copy;
-            }, (copy, rows) => copy.CoworkByDepartment = rows);
+            }, (copy, rows) => copy.CoworkByDepartment = rows.OrderByDescending(r => r.PrimeCandidates)
+                .ThenByDescending(r => r.AverageCoordinationLoad).ThenBy(r => r.Segment, StringComparer.OrdinalIgnoreCase).ToList());
 
             // A point has no place on a chart without the figure that is one of its axes, so it goes.
             var points = Without(summary.IntensityByDepartment, r => r.Segment, intensity);
-            var quadrant = Without(summary.CoworkQuadrant, r => r.Segment, fluency);
+            var quadrant = Without(summary.CoworkQuadrant, r => r.Segment, quadrantHidden);
             if (!ReferenceEquals(points, summary.IntensityByDepartment) || !ReferenceEquals(quadrant, summary.CoworkQuadrant))
             {
                 var copy = writable();
@@ -545,6 +573,9 @@ namespace Common.Entities.CopilotAdoption
                     .Concat(new[] { CopilotAdoptionWithheldBreakdowns.FewActiveDepartments })
                     .ToList();
             }
+
+            if (SmallPopulations.IsSmall(summary.CoworkCoordinationPeople, minPeople))
+                writable().CoworkAverageCoordinationLoad = null;
 
             if (summary.CoworkAverageFluency.HasValue
                 && (summary.LicensedActivityWithheld == true || SmallPopulations.IsSmall(summary.CoworkFluentPeople, minPeople)
@@ -565,7 +596,12 @@ namespace Common.Entities.CopilotAdoption
             {
                 var copy = row.Clone();
                 copy.MinimumPeople = minPeople;
-                if (domainScores.Contains(Key(row.Segment))) copy.AverageAdoptionScore = null;
+                if (domainScores.Contains(Key(row.Segment)))
+                {
+                    copy.AverageAdoptionScore = null;
+                    copy.HabitualUsers = null;
+                    copy.ReclaimableSeats = null;
+                }
                 if (domainInteractions.Contains(Key(row.Segment))) copy.InteractionsPerLicensedUser = null;
                 return copy;
             }, (copy, rows) => copy.EmailDomains = rows);

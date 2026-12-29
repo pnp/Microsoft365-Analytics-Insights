@@ -1357,7 +1357,9 @@ SELECT ISNULL(SUM(Interactions), 0) AS Interactions,
        ISNULL(SUM(JailbreakFlagged), 0) AS JailbreakFlagged,
        COUNT_BIG(user_id) AS People,
        COUNT_BIG(CASE WHEN JailbreakReported > 0 THEN user_id END) AS JailbreakReportedPeople,
-       COUNT_BIG(CASE WHEN JailbreakFlagged > 0 THEN user_id END) AS JailbreakFlaggedPeople
+       COUNT_BIG(CASE WHEN JailbreakFlagged > 0 THEN user_id END) AS JailbreakFlaggedPeople,
+       COUNT_BIG(CASE WHEN JailbreakReported > JailbreakFlagged THEN user_id END) AS JailbreakCleanPeople,
+       COUNT_BIG(CASE WHEN Interactions > JailbreakReported THEN user_id END) AS JailbreakUnknownPeople
 FROM person_flags
 OPTION (RECOMPILE);";
 
@@ -1372,7 +1374,8 @@ OPTION (RECOMPILE);";
         /// evidence is lost. <c>MAX</c> ignores NULLs, so a turn whose resources all left the flag out
         /// gets a NULL maximum, which <c>COUNT_BIG</c> skips: not reported, so in neither side of the rate. The label
         /// share counts every resource, because an absent <c>SensitivityLabelId</c> means the content carried no label.
-        /// The people behind each count are found as in <see cref="GovernanceMessagesSql"/>.
+        /// Keep turns without a resource for the coverage complements. A left-join placeholder is not a
+        /// resource, even alongside real resources from another constituent of the same turn.
         /// </remarks>
         internal const string GovernanceResourcesSql = @"
 WITH turn_records AS (
@@ -1390,22 +1393,24 @@ WITH turn_records AS (
     SELECT c.counted_event_id, c.user_id,
            a.resource_id_id, a.resource_name_id, a.resource_site_url_id, a.resource_type_id,
            a.sensitivity_label_id, a.action_id, a.list_item_unique_id_id,
-           MAX(CAST(a.xpia_detected AS int)) AS XpiaFlagged
+           MAX(CAST(a.xpia_detected AS int)) AS XpiaFlagged,
+           MAX(CASE WHEN a.copilot_chat_id IS NULL THEN 0 ELSE 1 END) AS HasResource
     FROM turn_records AS c
-    INNER JOIN dbo.copilot_event_accessed_resources AS a ON a.copilot_chat_id = c.event_id
+    LEFT JOIN dbo.copilot_event_accessed_resources AS a ON a.copilot_chat_id = c.event_id
     GROUP BY c.counted_event_id, c.user_id,
              a.resource_id_id, a.resource_name_id, a.resource_site_url_id, a.resource_type_id,
              a.sensitivity_label_id, a.action_id, a.list_item_unique_id_id
 ), turn_totals AS (
     SELECT a.counted_event_id, a.user_id,
-           COUNT_BIG(*) AS Resources,
+           SUM(CAST(a.HasResource AS bigint)) AS Resources,
            COUNT_BIG(a.sensitivity_label_id) AS Labelled,
            MAX(a.XpiaFlagged) AS XpiaFlagged
     FROM turn_resources AS a
     GROUP BY a.counted_event_id, a.user_id
 ), person_totals AS (
     SELECT x.user_id,
-           COUNT_BIG(*) AS InteractionsWithResources,
+           COUNT_BIG(*) AS Interactions,
+           COUNT_BIG(CASE WHEN x.Resources > 0 THEN 1 END) AS InteractionsWithResources,
            SUM(x.Resources) AS Resources,
            SUM(x.Labelled) AS LabelledResources,
            COUNT_BIG(x.XpiaFlagged) AS XpiaReported,
@@ -1418,10 +1423,15 @@ SELECT ISNULL(SUM(InteractionsWithResources), 0) AS InteractionsWithResources,
        ISNULL(SUM(LabelledResources), 0) AS LabelledResources,
        ISNULL(SUM(XpiaReported), 0) AS XpiaReported,
        ISNULL(SUM(XpiaFlagged), 0) AS XpiaFlagged,
-       COUNT_BIG(user_id) AS People,
+       COUNT_BIG(CASE WHEN InteractionsWithResources > 0 THEN user_id END) AS People,
        COUNT_BIG(CASE WHEN LabelledResources > 0 THEN user_id END) AS LabelledPeople,
        COUNT_BIG(CASE WHEN XpiaReported > 0 THEN user_id END) AS XpiaReportedPeople,
-       COUNT_BIG(CASE WHEN XpiaFlagged > 0 THEN user_id END) AS XpiaFlaggedPeople
+       COUNT_BIG(CASE WHEN XpiaFlagged > 0 THEN user_id END) AS XpiaFlaggedPeople,
+       COUNT_BIG(CASE WHEN XpiaReported > XpiaFlagged THEN user_id END) AS XpiaCleanPeople,
+       COUNT_BIG(CASE WHEN Interactions > XpiaReported THEN user_id END) AS XpiaUnknownPeople,
+       COUNT_BIG(CASE WHEN InteractionsWithResources > XpiaReported THEN user_id END) AS ResourceUnknownPeople,
+       COUNT_BIG(CASE WHEN Resources > LabelledResources THEN user_id END) AS UnlabelledPeople,
+       COUNT_BIG(CASE WHEN Interactions > InteractionsWithResources THEN user_id END) AS WithoutResourcePeople
 FROM person_totals
 OPTION (RECOMPILE);";
 
@@ -1508,6 +1518,8 @@ OPTION (RECOMPILE);";
             public long People { get; set; }
             public long JailbreakReportedPeople { get; set; }
             public long JailbreakFlaggedPeople { get; set; }
+            public long JailbreakCleanPeople { get; set; }
+            public long JailbreakUnknownPeople { get; set; }
         }
 
         /// <summary>One row of <see cref="GovernanceResourcesSql"/>.</summary>
@@ -1522,6 +1534,11 @@ OPTION (RECOMPILE);";
             public long LabelledPeople { get; set; }
             public long XpiaReportedPeople { get; set; }
             public long XpiaFlaggedPeople { get; set; }
+            public long XpiaCleanPeople { get; set; }
+            public long XpiaUnknownPeople { get; set; }
+            public long ResourceUnknownPeople { get; set; }
+            public long UnlabelledPeople { get; set; }
+            public long WithoutResourcePeople { get; set; }
         }
 
         /// <summary>One row of <see cref="GovernanceModelsSql"/> or <see cref="GovernancePluginsSql"/>.</summary>
@@ -1587,6 +1604,8 @@ OPTION (RECOMPILE);";
                         ReportedInteractions = messages.JailbreakReported,
                         FlaggedPeople = messages.JailbreakFlaggedPeople,
                         ReportedPeople = messages.JailbreakReportedPeople,
+                        CleanPeople = messages.JailbreakCleanPeople,
+                        UnknownPeople = messages.JailbreakUnknownPeople,
                     },
                     Xpia = new DlpGovernanceRate
                     {
@@ -1594,6 +1613,9 @@ OPTION (RECOMPILE);";
                         ReportedInteractions = resources.XpiaReported,
                         FlaggedPeople = resources.XpiaFlaggedPeople,
                         ReportedPeople = resources.XpiaReportedPeople,
+                        CleanPeople = resources.XpiaCleanPeople,
+                        UnknownPeople = resources.XpiaUnknownPeople,
+                        ResourceUnknownPeople = resources.ResourceUnknownPeople,
                     },
                     SensitivityLabels = new DlpGovernanceLabelShare
                     {
@@ -1601,6 +1623,8 @@ OPTION (RECOMPILE);";
                         Resources = resources.Resources,
                         InteractionsWithResources = resources.InteractionsWithResources,
                         LabelledPeople = resources.LabelledPeople,
+                        UnlabelledPeople = resources.UnlabelledPeople,
+                        WithoutResourcePeople = resources.WithoutResourcePeople,
                         People = resources.People,
                     },
                     InteractionsWithModel = anyModel?.Interactions ?? 0,

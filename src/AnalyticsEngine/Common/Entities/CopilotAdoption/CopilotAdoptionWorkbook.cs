@@ -1273,6 +1273,10 @@ namespace Common.Entities.CopilotAdoption
             // Habit, not just activity. A department can be near the top of the table above and near the
             // bottom of this one, which is the single most useful thing a departmental comparison can
             // tell an enablement lead: people are opening Copilot but nothing has stuck.
+            if (summary.HabitByDepartment.Concat(summary.AdoptionByDepartment).Concat(summary.AdoptionByCountry)
+                .Concat(summary.AccountabilityRollup).Any(r => !r.HabitualUsers.HasValue))
+                sheet.AddRow(FewPeopleNote("Habit and suggested actions are blank"));
+
             if (summary.HabitByDepartment.Count > 0)
             {
                 sheet.AddBlankRow();
@@ -1297,7 +1301,7 @@ namespace Common.Entities.CopilotAdoption
                     // only the adoption rate, and this list is ordered by habit. Same arithmetic the
                     // service orders by - habitual users over seats.
                     sheet.AddRow(row.Segment, row.LicensedUsers, row.ActiveUsers, row.HabitualUsers,
-                        row.NeverUsedUsers, Percentage(row.HabitualUsers, row.LicensedUsers),
+                        row.NeverUsedUsers, row.HabitualUsers.HasValue ? (object)Percentage(row.HabitualUsers.Value, row.LicensedUsers) : null,
                         row.AdoptionRatePct, row.AverageAdoptionScore, row.RecommendedCandidates);
                 }
             }
@@ -2252,6 +2256,8 @@ namespace Common.Entities.CopilotAdoption
                         : string.Empty)));
                 if (summary.CoworkByDepartment.Any(r => !r.AverageFluency.HasValue))
                     sheet.AddRow(FewPeopleNote("The average fluency is blank, and the row is missing from the table of coordination load against fluency,"));
+                if (summary.CoworkByDepartment.Any(r => !r.AverageCoordinationLoad.HasValue && r.PrimeCandidates.HasValue))
+                    sheet.AddRow(FewPeopleNote("The average coordination load is blank, and the department is omitted from the quadrant,"));
                 sheet.AddHeaderRow(
                     "Department", "Copilot seats", "Prime candidates", "Prime candidate %",
                     "Regular Cowork users", "Avg coordination load", "Avg fluency");

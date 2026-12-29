@@ -436,10 +436,10 @@ describe('DlpPage', () => {
       }));
       renderWithProvider(<DlpPage />, { access: { administration: false, seePii: false } });
 
-      expect(await screen.findByText('Withheld: Microsoft flagged the interactions of fewer than five people.')).toBeInTheDocument();
+      expect(await screen.findByText('The split between flagged and unflagged interactions is withheld to protect a group of fewer than five people.')).toBeInTheDocument();
       expect(screen.getByText('Reported on 12,000 of 20,000 interactions in this period (60%).')).toBeInTheDocument();
-      expect(screen.getByText('Withheld: Microsoft reported this signal for fewer than five people.')).toBeInTheDocument();
-      expect(screen.getByText('Withheld: Copilot used labelled content for fewer than five people. It used 100 resources in all.')).toBeInTheDocument();
+      expect(screen.getByText('Signal coverage is withheld to protect a group of fewer than five people.')).toBeInTheDocument();
+      expect(screen.getByText('The split between labelled and unlabelled resources is withheld to protect a small group. Copilot used 100 resources in all.')).toBeInTheDocument();
       expect(screen.getByText('Withheld: Microsoft named a model for fewer than five people.')).toBeInTheDocument();
       expect(screen.getByText('Withheld: Copilot invoked a plugin for fewer than five people.')).toBeInTheDocument();
       expect(screen.queryByText('Not reported')).not.toBeInTheDocument();

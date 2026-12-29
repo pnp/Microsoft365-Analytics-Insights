@@ -3416,6 +3416,7 @@ namespace Common.Entities.CopilotAdoption
             summary.CoworkAverageFluency = Math.Round(
                 rows.Average(r => r.FluencyScore), 1, MidpointRounding.AwayFromZero);
             summary.CoworkFluentPeople = rows.Count(r => r.FluencyScore > 0);
+            summary.CoworkCoordinationPeople = rows.Count(r => r.CoordinationLoadScore > 0);
             summary.CoworkAgentUplifts = rows.Count(r => r.AgentsUsed > 0);
 
             summary.CoworkTiers = BuildCoworkTiers(rows, summary.DataSources.M365UsageReportsAvailable);
@@ -3533,6 +3534,7 @@ namespace Common.Entities.CopilotAdoption
                         AverageFluency = Math.Round(
                             g.Average(r => r.FluencyScore), 1, MidpointRounding.AwayFromZero),
                         FluentPeople = g.Count(r => r.FluencyScore > 0),
+                        CoordinationPeople = g.Count(r => r.CoordinationLoadScore > 0),
                         AgentUplifts = g.Count(r => r.AgentsUsed > 0),
                     };
                 })
@@ -4031,7 +4033,7 @@ namespace Common.Entities.CopilotAdoption
         private static double HabitRatePct(AdoptionSegmentRow segment)
         {
             return segment.LicensedUsers > 0
-                ? segment.HabitualUsers * 100d / segment.LicensedUsers
+                ? segment.HabitualUsers.Value * 100d / segment.LicensedUsers
                 : 0d;
         }
 

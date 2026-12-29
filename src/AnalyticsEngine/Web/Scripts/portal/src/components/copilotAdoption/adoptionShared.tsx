@@ -544,7 +544,7 @@ export function SegmentTable({
             <td className={styles.td}>{serverPlaceholderText(t, row.segment)}</td>
             <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCount(row.licensedUsers)}</td>
             <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCount(row.activeUsers)}</td>
-            <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCount(row.habitualUsers)}</td>
+            <td className={`${styles.td} ${styles.tdNumeric}`}>{row.habitualUsers === null ? <FewPeopleDash /> : formatCount(row.habitualUsers)}</td>
             <td className={`${styles.td} ${styles.tdNumeric}`}>{formatCount(row.neverUsedUsers)}</td>
             <td className={styles.td}>
               <div className={styles.scoreCell}>

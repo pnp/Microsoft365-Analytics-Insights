@@ -207,43 +207,38 @@ namespace Common.Entities.CopilotAdoption
         [JsonProperty("licensedUsersWithheld", NullValueHandling = NullValueHandling.Ignore)]
         public bool? LicensedUsersWithheld { get; set; }
 
-        /// <summary>A copy that still says which agent it is and what the verdict on it is, and nothing about its use.</summary>
-        internal AgentUsageRow WithoutFigures()
+        /// <summary>The inventory has no per-day headcounts to justify dates beside the weekly agent report.</summary>
+        internal AgentUsageRow ForReaderWithoutPii(bool hideAll, bool hidePeriod, bool hideLicensed)
         {
-            var copy = WithoutPeriodFigures();
-            copy.PeriodFiguresWithheld = null;
-            copy.FiguresWithheld = true;
-            copy.Interactions = null;
-            copy.Users = null;
-            copy.LicensedUsers = null;
-            copy.ActiveDays = null;
-            copy.AppsUsed = null;
-            copy.InteractionsPerUser = null;
+            var copy = (AgentUsageRow)MemberwiseClone();
             copy.FirstUsedUtc = null;
             copy.LastUsedUtc = null;
             copy.DaysSinceLastUse = null;
-            // The sentence quotes the user count and the days since last use.
+            // The sentence can quote the days since last use.
             copy.HealthReason = null;
-            return copy;
-        }
-
-        internal AgentUsageRow WithoutPeriodFigures()
-        {
-            var copy = (AgentUsageRow)MemberwiseClone();
-            copy.PeriodFiguresWithheld = true;
-            copy.WindowInteractions = null;
-            copy.WindowUsers = null;
-            copy.Departments = null;
-            copy.HomeDepartment = null;
-            copy.HomeDepartmentSharePct = null;
-            return copy;
-        }
-
-        internal AgentUsageRow WithoutLicensedUsers()
-        {
-            var copy = (AgentUsageRow)MemberwiseClone();
-            copy.LicensedUsersWithheld = true;
-            copy.LicensedUsers = null;
+            if (hideAll)
+            {
+                copy.FiguresWithheld = true;
+                copy.Interactions = null;
+                copy.Users = null;
+                copy.ActiveDays = null;
+                copy.AppsUsed = null;
+                copy.InteractionsPerUser = null;
+            }
+            if (hideAll || hidePeriod)
+            {
+                if (!hideAll) copy.PeriodFiguresWithheld = true;
+                copy.WindowInteractions = null;
+                copy.WindowUsers = null;
+                copy.Departments = null;
+                copy.HomeDepartment = null;
+                copy.HomeDepartmentSharePct = null;
+            }
+            if (hideAll || hideLicensed)
+            {
+                if (!hideAll) copy.LicensedUsersWithheld = true;
+                copy.LicensedUsers = null;
+            }
             return copy;
         }
     }

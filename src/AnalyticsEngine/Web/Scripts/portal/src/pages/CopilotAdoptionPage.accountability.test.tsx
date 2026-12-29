@@ -391,6 +391,22 @@ describe('CopilotAdoptionPage without See PII', () => {
     expect(screen.queryByText('manager@contoso.com')).not.toBeInTheDocument();
   });
 
+  it('keeps the headcounts but never turns a withheld habit or action into a zero', async () => {
+    const summary = managerRollup();
+    summary.accountabilityDimension = 'department';
+    summary.accountabilityDimensionLabel = 'Department';
+    Object.assign(summary.accountabilityRollup[0], {
+      segment: 'Contoso Sales', habitualUsers: null, reclaimableSeats: null, opportunityUsers: null,
+    });
+    fetchAdoptionSummary.mockResolvedValue(summary);
+    renderWithProvider(<CopilotAdoptionPage />, { access: { administration: false, seePii: false } });
+    fireEvent.click(await screen.findByRole('tab', { name: 'Analyst view' }));
+
+    const cells = (await screen.findByText('Contoso Sales')).closest('tr')!.cells;
+    expect(cells[1].textContent).toBe('6');
+    expect(Array.from(cells).slice(-3).map(cell => cell.textContent)).toEqual(['—', '—', '—']);
+  });
+
   it('shows the same roll-up to a reader who holds See PII', async () => {
     fetchAdoptionSummary.mockResolvedValue(managerRollup());
     renderWithProvider(<CopilotAdoptionPage />, { access: { administration: false, seePii: true } });

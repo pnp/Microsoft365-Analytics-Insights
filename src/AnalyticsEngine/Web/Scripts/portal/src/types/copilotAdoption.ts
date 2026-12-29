@@ -136,7 +136,7 @@ export interface AdoptionSegmentRow {
   segment: string;
   licensedUsers: number;
   activeUsers: number;
-  habitualUsers: number;
+  habitualUsers: number | null;
   neverUsedUsers: number;
   adoptionRatePct: number;
   /** Null, never 0, when withheld from a reader without See PII: one to four active people make it, or it would give such a segment's back. */
@@ -574,21 +574,21 @@ export interface AdoptionCombinedSegmentRow {
 /** Adoption, reclaim and next-action counts for one accountable unit. */
 export interface AccountabilityRollupRow extends AdoptionSegmentRow {
   emptySegmentKey?: string | null;
-  reclaimableSeats: number;
-  reclaimCertainSeats: number;
-  reclaimProbableSeats: number;
-  reclaimReviewSeats: number;
-  reclaimExcludedUsers: number;
-  reclaimUsers: number;
-  reengageUsers: number;
-  coachUsers: number;
-  broadenUsers: number;
-  growUsers: number;
-  sustainUsers: number;
-  advocateUsers: number;
-  reviewUsers: number;
-  excludedUsers: number;
-  opportunityUsers: number;
+  reclaimableSeats: number | null;
+  reclaimCertainSeats: number | null;
+  reclaimProbableSeats: number | null;
+  reclaimReviewSeats: number | null;
+  reclaimExcludedUsers: number | null;
+  reclaimUsers: number | null;
+  reengageUsers: number | null;
+  coachUsers: number | null;
+  broadenUsers: number | null;
+  growUsers: number | null;
+  sustainUsers: number | null;
+  advocateUsers: number | null;
+  reviewUsers: number | null;
+  excludedUsers: number | null;
+  opportunityUsers: number | null;
 }
 
 /**

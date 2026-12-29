@@ -415,6 +415,52 @@ namespace Tests.UnitTests
             Assert.IsFalse(Text(analysis, seePii: true).Contains(note));
         }
 
+        [DataTestMethod]
+        [DataRow(1, true)]
+        [DataRow(4, true)]
+        [DataRow(5, false)]
+        public void HabitAndActions_FollowActivePeopleAcrossGroups(int active, bool withheld)
+        {
+            var analysis = Departments(0, ("Legal", active, 0, 0), ("Finance", 12, 0, 0), ("Sales", 24, 0, 0));
+            analysis.Summary.Options.AccountabilityDimension = CopilotAdoptionAccountabilityDimensions.Department;
+            var full = Finalised(analysis);
+            var reader = full.WithoutIndividualData();
+            foreach (var name in new[] { "Legal", "Finance" })
+            {
+                var row = reader.AccountabilityRollup.Single(r => r.Segment == name);
+                Assert.AreEqual(withheld, row.OpportunityUsers == null);
+                Assert.AreEqual(withheld, row.CoachUsers == null);
+                Assert.AreEqual(withheld, row.ReclaimableSeats == null);
+                Assert.AreEqual(withheld, row.HabitualUsers == null);
+                Assert.AreEqual(withheld, reader.HabitByDepartment.Single(r => r.Segment == name).HabitualUsers == null);
+                Assert.AreEqual(withheld, reader.AdoptionByCountry.Single(r => r.Segment == "Country of " + name).HabitualUsers == null);
+                Assert.AreEqual(withheld, reader.EmailDomains.Single(r => r.Segment == name.ToLowerInvariant() + ".contoso.com").HabitualUsers == null);
+            }
+            Assert.IsNotNull(reader.AccountabilityRollup.Single(r => r.Segment == "Sales").OpportunityUsers);
+            Assert.IsTrue(full.AccountabilityRollup.All(r => r.HabitualUsers.HasValue && r.OpportunityUsers.HasValue));
+            Assert.AreEqual(withheld, Text(analysis, false).Contains("Habit and suggested actions are blank"));
+        }
+
+        [DataTestMethod]
+        [DataRow(1, true)]
+        [DataRow(4, true)]
+        [DataRow(5, false)]
+        public void CoordinationLoad_NeedsFiveContributors_NotFiveSeats(int people, bool withheld)
+        {
+            var analysis = Departments(0, ("Legal", 10, 0, 0), ("Finance", 12, 0, 0), ("Sales", 24, 0, 0));
+            foreach (var row in analysis.CoworkSignals.Where(r => r.Department == "Legal").Skip(people)
+                .Concat(analysis.CoworkSignals.Where(r => r.Department == "Finance").Skip(10)))
+                row.TeamsMeetings = 0;
+
+            var full = Finalised(analysis);
+            var reader = full.WithoutIndividualData();
+            Assert.IsTrue(full.CoworkByDepartment.All(r => r.AverageCoordinationLoad > 0));
+            Assert.AreEqual(withheld ? 1 : 3, reader.CoworkByDepartment.Count(r => r.AverageCoordinationLoad.HasValue));
+            Assert.IsNotNull(reader.CoworkByDepartment.Single(r => r.Segment == "Sales").AverageCoordinationLoad);
+            AssertShown(reader, withheld ? "sales" : "finance,legal,sales", "quadrant");
+            Assert.AreEqual(withheld, Text(analysis, false).Contains("The average coordination load is blank"));
+        }
+
         [TestMethod]
         public void AGroupWithNobodyActive_KeepsItsZeros()
         {
@@ -475,6 +521,26 @@ namespace Tests.UnitTests
         #endregion
 
         #region Agents
+
+        [TestMethod]
+        public void CappedInventory_ProtectsTheUnseenTail_AndDatesAreNeverRecoveredFromTheInventory()
+        {
+            var analysis = Population(20, 0);
+            analysis.Summary.Options.MaxAgents = 2;
+            analysis.Agents.Add(Agent(2, "Contoso planner", 6, 60, 6));
+            analysis.AgentPeriodUsage = new AgentPeriodUsage { ActiveAgents = 3, AgentUsers = 21, LicensedAgentUsers = 21, Interactions = 161 };
+            var summary = Finalised(analysis);
+            var reader = summary.WithoutIndividualData();
+            var large = reader.Agents.Agents.Single(r => r.AgentId == 10);
+            Assert.AreEqual(100L, large.WindowInteractions);
+            Assert.IsNull(large.FirstUsedUtc);
+            Assert.IsNull(large.LastUsedUtc);
+            Assert.IsNull(large.DaysSinceLastUse);
+            Assert.IsNull(large.HealthReason);
+            Assert.IsNull(reader.Agents.Agents.Single(r => r.AgentId == 2).WindowInteractions);
+            Assert.AreEqual(1, reader.Agents.UsageByAgent.Count);
+            Assert.IsTrue(summary.Agents.Agents.All(r => r.LastUsedUtc.HasValue && r.WindowInteractions.HasValue));
+        }
 
         [TestMethod]
         [DataRow(0, false)]

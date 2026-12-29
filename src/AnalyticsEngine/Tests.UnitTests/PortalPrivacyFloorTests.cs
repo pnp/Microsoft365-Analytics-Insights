@@ -92,11 +92,6 @@ namespace Tests.UnitTests
         private const string PeriodsOfReadings =
             "Its periods overlap and give nothing back: a reading is of its own date, never added up, and the same in every period.";
 
-        /// <summary>The limit of decision (e): an agent's own figures are floored on its users, not on those of its first or last day.</summary>
-        private const string AgentLastUseDates = Accepted
-            + "the Copilot adoption agent inventory gives the first and last use dates of an agent five or more people used, "
-            + "which says that somebody used it that day, never who or how much.";
-
         /// <summary>The lists of the Teams Collaboration and Conversations tabs, each safe on its own (#844, P4-1).</summary>
         private const string TeamsListsApart = Accepted
             + "the team, channel and sentiment lists are each floored on their own. The team rows count members from each team's "
@@ -227,7 +222,7 @@ namespace Tests.UnitTests
                     + "more people withheld too, or every date of that week with anyone behind it, and the weekly report less the "
                     + "dates shown never isolates a small date (final critique round 1, C1); a week of only small dates is then that "
                     + "report's own figure, unless that report withholds it too, so every date of that week in the period is listed withheld, used "
-                    + "or not, and the first or last active date is null when it falls in it, so neither the trend nor those dates "
+                    + "or not, and the first or last active date is null unless its day is shown, so neither the trend nor those dates "
                     + "say which of the week's dates the figure was made on (final critique round 2, C1; "
                     + "AgentProfileFloor.WithSmallWeeksWithheldWhole). The period's active days and turns stay (final critique round 2, C1), so where they leave no "
                     + "choice they still say which dates had turns: a seven-day period with seven active days had turns on every "
@@ -266,7 +261,6 @@ namespace Tests.UnitTests
                 .Refusing("from, to",
                     Test<AgentProfileSqlIntegrationTests>(nameof(AgentProfileSqlIntegrationTests.ExplicitDates_NeedSeePii_ForTheSummary_ButNotForTheCosts)))
                 .WithAcceptedResidual(OverlappingPeriods)
-                .WithAcceptedResidual(AgentLastUseDates)
                 .WithAcceptedResidual(Accepted + "the floor holds every shown figure, and every difference between shown figures "
                     + "in one response, to five or more attributed people, but not inference from per-person lower bounds. Every "
                     + "person makes at least one turn, so the period's turns less its people are at least the turns no person was "
@@ -344,8 +338,9 @@ namespace Tests.UnitTests
                     + "accountability group or email domain - its score, its interactions per licence, its Cowork fluency, its point "
                     + "on the intensity and Cowork charts - needs five active people behind it however many seats the group has, and "
                     + "the next smallest group's goes with it while everybody's less the groups shown would be that few people's. "
-                    + "The leadership comparison needs five active people in the group and outside it. How many people have a seat, "
-                    + "are active or have a habit is shown for every group listed, whatever the number.")
+                    + "Habit and recommended actions follow the active population. Cowork coordination load needs five contributors. "
+                    + "The agent inventory never gives dates or days since use and protects a capped tail as a withheld agent. "
+                    + "The leadership comparison needs five active people in the group and outside it. Seat and active counts stay.")
                 .By(typeof(CopilotAdoptionService), nameof(CopilotAdoptionService.FinaliseSummary))
                 .By(typeof(CopilotAdoptionSummary), nameof(CopilotAdoptionSummary.WithoutIndividualData))
                 .By(typeof(CopilotMeetingWorkload), nameof(CopilotMeetingWorkload.WithoutSmallGroups))
@@ -399,6 +394,9 @@ namespace Tests.UnitTests
                     Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.ATenantsFewActivePeople_LeaveNoCoworkFluency)),
                     Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.AnAgent_NeedsFiveUsers_AndTheSmallestShownGoesWithOneThatHasFewer)),
                     Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.AnAgentFewPeopleUsedInThePeriod_LosesThePeriodsFigures_AndKeepsTheRest)),
+                    Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.CappedInventory_ProtectsTheUnseenTail_AndDatesAreNeverRecoveredFromTheInventory)),
+                    Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.HabitAndActions_FollowActivePeopleAcrossGroups)),
+                    Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.CoordinationLoad_NeedsFiveContributors_NotFiveSeats)),
                     Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.AWindowOfAgentGrowth_NeedsFiveAgentUsers)),
                     Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.ADepartmentsAgentFigures_NeedFiveAgentUsers_HoweverManyWereActive)),
                     Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.AKindOfActionOneToFourPeopleDid_IsInNoCountAndNoHours)))
@@ -407,7 +405,6 @@ namespace Tests.UnitTests
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_SeatLicenceOverride_NarrowsThePopulation_SoNeedsSeePii)))
                 .WithAcceptedResidual(PeopleWithoutActivity)
                 .WithAcceptedResidual(MicrosoftAppBreakdowns)
-                .WithAcceptedResidual(AgentLastUseDates)
                 .WithAcceptedResidual(OverlappingPeriods),
             ["CopilotAdoptionAPIController.Rebuild"] = NoGroupedFigures(
                     "Starts or joins a rebuild of the analysis, and answers with its generation id and progress only.")
@@ -477,13 +474,14 @@ namespace Tests.UnitTests
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoptionSeatTime_ProtectsSmallModelledCohorts_OnSummaryAndWorkbook)),
                     Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.AGroupsAverages_NeedFiveActivePeople_AndTheNextSmallestGoesWithThem)),
                     Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.WhatOneToFourPeopleDid_ChangesNothingAReaderWithoutSeePiiIsGiven)),
+                    Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.HabitAndActions_FollowActivePeopleAcrossGroups)),
+                    Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.CoordinationLoad_NeedsFiveContributors_NotFiveSeats)),
                     Test<CopilotAdoptionSmallPopulationTests>(nameof(CopilotAdoptionSmallPopulationTests.AnAgent_NeedsFiveUsers_AndTheSmallestShownGoesWithOneThatHasFewer)))
                 .Refusing("emailDomain, userFilter, seatLicenceTypeIds",
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_NarrowedAggregates_RequireSeePii)),
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.CopilotAdoption_SeatLicenceOverride_NarrowsThePopulation_SoNeedsSeePii)))
                 .WithAcceptedResidual(PeopleWithoutActivity)
                 .WithAcceptedResidual(MicrosoftAppBreakdowns)
-                .WithAcceptedResidual(AgentLastUseDates)
                 .WithAcceptedResidual(OverlappingPeriods),
 
             ["CopilotCostHealthAPIController.Get"] = NoGroupedFigures(
@@ -627,15 +625,15 @@ namespace Tests.UnitTests
             ["DlpAPIController.Governance"] = Floored(
                     "Rates and shares over the reader's whole scope. Each total - interactions, those with a flag reported or raised, "
                     + "with a labelled resource, with a model or a plugin named - is withheld when fewer than 5 people are behind it, "
-                    + "with the rate or list worked out from it; all of them when fewer than 5 people used Copilot at all.")
+                    + "with the rate or list worked out from it; all of them when fewer than 5 people used Copilot at all. "
+                    + "Reported, flagged and labelled splits also protect unreported, unflagged and unlabelled activity.")
                 .By(typeof(DlpGovernanceSummary), nameof(DlpGovernanceSummary.WithoutFewPeople))
                 .ProvenBy(
                     Test<DlpGovernanceTests>(nameof(DlpGovernanceTests.WithoutFewPeople_WithholdsEachTotalOnItsOwnPeople_AndNeverAZero)),
                     Test<DlpGovernanceTests>(nameof(DlpGovernanceTests.WithoutFewPeople_WithholdsTheWholeSection_WhenFewerThanFivePeopleUsedCopilot)),
+                    Test<DlpGovernanceTurnSqlTests>(nameof(DlpGovernanceTurnSqlTests.Governance_FloorsUnflaggedUnlabelledAndUnreportedTurnsByTheirOwnPeople)),
                     Test<DlpApiSqlIntegrationTests>(nameof(DlpApiSqlIntegrationTests.Governance_WithoutSeePii_WithholdsTheSignalsOfOneToFourPeople)))
                 .WithAcceptedResidual(MicrosoftAppBreakdowns)
-                .WithAcceptedResidual(Accepted + "the interactions a flag was not reported on, or not raised on, and the resources with "
-                    + "no label, are what is left of a total and can be a few people's. They say that nothing was recorded.")
                 .WithAcceptedResidual(OverlappingPeriods),
 
             ["GlobalFilterAPIController.Effective"] = NoGroupedFigures(
@@ -830,16 +828,13 @@ namespace Tests.UnitTests
                     + "them counts people who use one app or platform and not another.")
                 .WithAcceptedResidual(OverlappingPeriods),
 
-            ["SystemStatusAPIController.Get"] = NoGroupedFigures(
-                    "Record counts of the main tables, what kind of figure each is, the earliest and newest record days of the "
-                    + "activity tables and when an import last refreshed a figure - facts about the whole dataset, not about "
-                    + "any group of people - the build label and the enabled imports; the administration fields are left out. "
-                    + "Accepted (#844, decided 2026-12-22 under the maintainer's delegation), stated here because this class takes "
-                    + "no residual: facts "
-                    + "about the whole dataset are kept (#872, judgement call 1), though in a pilot of a handful of people the "
-                    + "earliest and newest record days are theirs. They name nobody and give no amount.")
+            ["SystemStatusAPIController.Get"] = Floored(
+                    "Dataset counts and import refresh stamps stay. The earliest and newest record dates are omitted "
+                    + "without See PII, independently of Administration.")
+                .By(typeof(NamedCountModel), nameof(NamedCountModel.WithoutRecordDates))
                 .ProvenBy(
                     Test<PortalPermissionTests>(nameof(PortalPermissionTests.SystemStatus_ForAnInsightsReader_CarriesNoAdminFieldAtAll)),
+                    Test<SystemStatusOverviewTests>(nameof(SystemStatusOverviewTests.Figures_SendTheirFactsAsKeysAndUtcDates_AndLeaveOutWhatDoesNotApply)),
                     Test<SystemStatusOverviewTests>(nameof(SystemStatusOverviewTests.RetainedDates_AreSentAsTheirUtcDay_NeverTheTimeOfARecord))),
 
             ["TeamsExplorerAPIController.Availability"] = NoGroupedFigures(
