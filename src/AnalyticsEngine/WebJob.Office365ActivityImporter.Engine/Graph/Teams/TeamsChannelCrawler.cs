@@ -72,8 +72,14 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             var failedInARow = 0;
             try
             {
-                foreach (var channel in selected)
+                for (int i = 0; i < selected.Count; i++)
                 {
+                    if (_budget?.Pages?.Exhausted == true)
+                    {
+                        _stats.ChannelsDeferred += selected.Count - i;
+                        break;
+                    }
+                    var channel = selected[i];
                     // Load stats. Throws ChannelMessagesReadException if the channel couldn't be read
                     TeamChannelDeltaTokenInfo channelDelta;
                     try
@@ -115,11 +121,18 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
 
                     failedInARow = 0;
                     _failures?.RecordSuccess(channel.Id);
-                    _stats.ChannelsRead++;
                     if (channel.DeltaTokenWasReset)
                     {
                         _stats.TokensReset++;
                     }
+                    if (_budget?.Pages?.Deferred(channel.Id) == true)
+                    {
+                        _stats.ChannelsDeferred++;
+                        _stats.TokensWithheld++;
+                        _budget.ReadDeferred(channel.Id);
+                        continue;
+                    }
+                    _stats.ChannelsRead++;
                     _budget?.ReadCompleted(channel.Id, channelDelta != null);
 
                     if (channelDelta != null)
@@ -141,7 +154,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                 }
             }
 
-            _budget?.ReportCompleted();
+            _budget?.ReportCompleted(_stats.ChannelsDeferred);
             return pendingDeltaTokenCommits;
         }
 
@@ -157,7 +170,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
 
     /// <summary>
     /// A scheduling cursor, NOT a Graph checkpoint. Only channel delta tokens certify completed reads.
-    /// Stops between channels so the budget itself never causes replay of additive statistics.
+    /// Rotate past a paused channel as well as a completed one, even when only the page limit is on.
     /// </summary>
     public sealed class TeamsChannelBudgetProgress
     {
@@ -166,25 +179,32 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         private readonly int _maximum;
         private string _lastRead;
         private int _read;
-        private string _teamKey;
+        private string _teamId;
+        private string TeamKey => "budget|" + _teamId;
         private int _deferred;
         private string _teamReference;
 
         public TeamsChannelBudgetProgress(IKeyValueStore store, int maximum, ILogger logger)
+            : this(store, maximum, logger, null) { }
+
+        internal TeamsChannelPageBudget Pages { get; }
+
+        internal TeamsChannelBudgetProgress(IKeyValueStore store, int maximum, ILogger logger, TeamsChannelPageBudget pages)
         {
             _store = store ?? throw new ArgumentNullException(nameof(store));
-            if (maximum <= 0) throw new ArgumentOutOfRangeException(nameof(maximum));
-            _maximum = maximum;
+            if (maximum < 0 || (maximum == 0 && pages == null)) throw new ArgumentOutOfRangeException(nameof(maximum));
+            _maximum = maximum == 0 ? int.MaxValue : maximum;
+            Pages = pages;
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
         internal async Task<List<ChannelWithReactions>> SelectChannels(List<ChannelWithReactions> channels, string teamId)
         {
-            _teamKey = "budget|" + teamId;
+            _teamId = teamId;
             _teamReference = TeamReference(teamId);
             _read = 0;
             _lastRead = null;
-            var after = await _store.GetStringAsync(_teamKey);
+            var after = await _store.GetStringAsync(TeamKey);
             var ordered = channels.OrderBy(c => c.Id, StringComparer.Ordinal).ToList();
             var start = after == null ? 0 : ordered.FindIndex(c => StringComparer.Ordinal.Compare(c.Id, after) > 0);
             if (start < 0) start = 0;
@@ -235,8 +255,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                 _teamReference, consecutiveFailures);
         }
 
-        internal void ReportCompleted()
+        internal void ReadDeferred(string channelId) => _lastRead = channelId;
+
+        internal void ReportCompleted(int deferred)
         {
+            if (Pages?.Exhausted == true && deferred > _deferred)
+                _logger.LogWarning("TeamsChannelPageBudgetExhausted: section=channelMessages; teamRef={TeamRef}; messagePages={MessagePages}; replyPages={ReplyPages}; limit={Limit}; channelsDeferred={Deferred}; paused={Paused}. Resume after SQL persistence.",
+                    _teamReference, Pages.MessagePages, Pages.ReplyPages, Pages.Limit, deferred, Pages.PausedCount);
             if (_deferred > 0)
                 _logger.LogWarning("TeamsChannelBudgetExhausted: section=channelMessages; teamRef={TeamRef}; channelsRead={Read}; channelsDeferred={Deferred}; limit={Limit}. Deferred channels resume after SQL persistence.",
                     _teamReference, _read, _deferred, _maximum);
@@ -245,9 +270,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         /// <summary>Called only after SQL and completed channel-token writes have succeeded.</summary>
         public async Task CommitAfterPersistence()
         {
+            if (Pages != null)
+                await Pages.CommitAfterPersistence(_teamId);
             if (_lastRead != null)
             {
-                await _store.SetStringAsync(_teamKey, _lastRead);
+                await _store.SetStringAsync(TeamKey, _lastRead);
                 _logger.LogInformation("TeamsChannelBudgetProgressSaved: section=channelMessages; channelsRead={Read}; SQL and completed Graph checkpoints persisted.", _read);
             }
         }

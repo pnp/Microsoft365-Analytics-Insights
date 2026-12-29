@@ -49,6 +49,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         private readonly RefreshOAuthToken _refreshToken;
         private readonly Func<Task<RefreshOAuthToken>> _remintAccessToken;
         private readonly ITeamChannelDeltaTokenStore _deltaTokenStore;
+        private readonly TeamsChannelPageBudget _pages;
         private readonly ILogger _logger;
         private readonly HttpClient _httpClient;
         private readonly Func<DateTime> _utcNow;
@@ -74,13 +75,15 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         /// <param name="httpClient">The transport, for tests; <c>null</c> uses the shared Graph pipeline.</param>
         /// <param name="utcNow">The clock that ages the access token, for tests.</param>
         internal GraphChannelMessagesSourceLoader(RefreshOAuthToken refreshToken, Func<Task<RefreshOAuthToken>> remintAccessToken,
-            ITeamChannelDeltaTokenStore deltaTokenStore, ILogger logger, HttpClient httpClient, Func<DateTime> utcNow = null)
+            ITeamChannelDeltaTokenStore deltaTokenStore, ILogger logger, HttpClient httpClient, Func<DateTime> utcNow = null,
+            TeamsChannelPageBudget pages = null)
         {
             _refreshToken = refreshToken;
             _remintAccessToken = remintAccessToken;
             _deltaTokenStore = deltaTokenStore ?? throw new ArgumentNullException(nameof(deltaTokenStore));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _httpClient = httpClient;
+            _pages = pages;
             _utcNow = utcNow ?? (() => DateTime.UtcNow);
             if (refreshToken != null)
             {
@@ -116,7 +119,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                     // authorisation itself is no good; anything else - a token that outlived its life - gets a new one.
                     var refused = _accessToken.Current;
                     var freshTokenRejected = refused.MintedAfterRefusal && _utcNow() - refused.MintedUtc <= FreshTokenWindow;
-                    if (freshTokenRejected || !CanRemint)
+                    if (freshTokenRejected || !CanRemint || _pages?.Exhausted == true)
                     {
                         throw ReadFailure(ex, channel, teamId, freshTokenRejected);
                     }
@@ -134,7 +137,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             {
                 // Managed to get user-delegated token from refresh-token. Impersonate user.
                 var client = new GraphServiceClient(_httpClient ?? SharedHttpClient.Value, _accessToken);
-                _messagesLoader = new ChannelMessagesLoader(client, _deltaTokenStore, _logger);
+                _messagesLoader = new ChannelMessagesLoader(new GraphChannelMessagesPageReader(client), _deltaTokenStore, _logger, _pages);
             }
             return _messagesLoader;
         }

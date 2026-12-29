@@ -115,6 +115,14 @@ namespace Common.Entities.Config
                 FoundryPromptCategorisationKey = ReadRuntimeSetting("FoundryPromptKey");
             }
             ConversationContent = global::Common.Entities.ConversationContent.ConversationContentSettings.Read(ReadRuntimeSetting);
+            var teamsPages = ReadRuntimeSetting(nameof(TeamsMaxPagesPerTeamPerCycle));
+            if (!string.IsNullOrWhiteSpace(teamsPages))
+            {
+                if (!int.TryParse(teamsPages, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out var pages) || pages < 0)
+                    throw new ConfigurationErrorsException("TeamsMaxPagesPerTeamPerCycle must be an integer between 0 and 2147483647. Zero disables the page budget.");
+                TeamsMaxPagesPerTeamPerCycle = pages;
+            }
 
 
             var importJobSettingsString = ConfigurationManager.AppSettings.Get("ImportJobSettings");
@@ -554,10 +562,13 @@ namespace Common.Entities.Config
         public ImportTaskSettings ImportJobSettings { get; set; }
 
         /// <summary>
-        /// Opt-in aggregate deep-Teams channel-read budget. Zero preserves the unbudgeted crawl.
-        /// Reads stop between channels, never part-way through an additive statistics batch.
+        /// Opt-in limit on distinct channels visited. Zero removes only the channel-count limit.
         /// </summary>
         public int TeamsMaxChannelsPerTeamPerCycle { get; set; }
+
+        /// <summary>Operator setting: Graph message and reply pages shared by a Team per crawl. Zero opts out.</summary>
+        public int TeamsMaxPagesPerTeamPerCycle { get; set; } = DefaultTeamsMaxPagesPerTeamPerCycle;
+        public const int DefaultTeamsMaxPagesPerTeamPerCycle = 256;
 
         /// <summary>App Service application setting that switches the Copilot credit history preview on.</summary>
         public const string CopilotCostConnectionEnabledSettingName = "CopilotCostConnectionEnabled";

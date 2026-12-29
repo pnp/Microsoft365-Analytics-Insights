@@ -19,6 +19,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         private readonly IChannelMessagesPageReader _pageReader;
         private readonly ITeamChannelDeltaTokenStore _deltaTokenStore;
         private readonly ILogger _logger;
+        private readonly Func<ChannelWithReactions, string, Task<TeamChannelDeltaTokenInfo>> _readWithBudget;
 
         /// <summary>
         /// Production constructor. The delta-token store is a port (the runtime state table in production), so the token
@@ -26,6 +27,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         /// </summary>
         public ChannelMessagesLoader(GraphServiceClient client, ITeamChannelDeltaTokenStore deltaTokenStore, ILogger logger)
             : this(new GraphChannelMessagesPageReader(client), deltaTokenStore, logger) { }
+
+        internal ChannelMessagesLoader(GraphChannelMessagesPageReader reader, ITeamChannelDeltaTokenStore store,
+            ILogger logger, TeamsChannelPageBudget pages) : this(reader, store, logger)
+        {
+            if (pages != null)
+                _readWithBudget = (channel, teamId) => pages.ReadChannel(reader, store, channel, teamId);
+        }
 
         internal ChannelMessagesLoader(IChannelMessagesPageReader pageReader, ITeamChannelDeltaTokenStore deltaTokenStore, ILogger logger)
         {
@@ -48,6 +56,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         public async Task<TeamChannelDeltaTokenInfo> LoadTeamMessagesAndReplies(ChannelWithReactions channel, string teamId)
         {
             if (string.IsNullOrEmpty(teamId)) throw new ArgumentException($"'{nameof(teamId)}' cannot be null or empty", nameof(teamId));
+
+            if (_readWithBudget != null)
+                return await _readWithBudget(channel, teamId);
 
             var channelDeltaInfo = await _deltaTokenStore.GetDeltaToken(teamId, channel.Id);
 
@@ -84,11 +95,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                     _logger.LogWarning($"Channel '{channel.DisplayName}' on Team '{teamId}': hit MAX_MESSAGES_PER_CHANNEL ({TeamsCrawlPagingPolicy.MaxMessagesPerChannel:N0}). Returning partial set of {rootMsgs.Count:N0} root messages.");
                 }
 
-                if (!string.IsNullOrEmpty(rootMessagesResult.Deltalink))
+                var token = StringUtils.ExtractCodeFromGraphUrl(rootMessagesResult.Deltalink ?? "");
+                if (!string.IsNullOrWhiteSpace(token))
                 {
                     newDelta = new TeamChannelDeltaTokenInfo
                     {
-                        Token = StringUtils.ExtractCodeFromGraphUrl(rootMessagesResult.Deltalink),
+                        Token = token,
                         LastUpdated = DateTime.Now
                     };
                 }
@@ -128,10 +140,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
 
             // Set new msg & reaction data on channel
             channel.CalculateAndSetNewMessagesAndReactions(rootMsgs, countedUpTo, _logger);
-            channel.HasImportRead = rootMessagesResult != null;
-            channel.ReadFromCheckpointUtc = string.IsNullOrWhiteSpace(channelDeltaInfo?.Token) || countedUpTo == null || countedUpTo == DateTime.MinValue
-                ? (DateTime?)null
-                : countedUpTo.Value.ToUniversalTime();
+            if (rootMessagesResult != null) channel.MarkRead(channelDeltaInfo);
 
             return newDelta;
         }
@@ -184,11 +193,55 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         // A fixed floor before Teams existed, not a rolling cutoff. This changes neither the delta
         // API's retention nor which valid Teams messages a full delta read can return.
         private const string BootstrapFilter = "lastModifiedDateTime gt 1970-01-01T00:00:00Z";
-        private const string EmptyBootstrapError = "Parameter 'DeltaToken' not supported for this request.";
+        internal const string EmptyBootstrapError = "Parameter 'DeltaToken' not supported for this request.";
 
         public GraphChannelMessagesPageReader(GraphServiceClient client)
         {
             _client = client ?? throw new ArgumentNullException(nameof(client));
+        }
+
+        internal static bool IsEmptyBootstrapError(ODataError failure) => failure.ResponseStatusCode == 400
+            && string.Equals(failure.Error?.Code, "BadRequest", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(failure.Error?.Message, EmptyBootstrapError, StringComparison.Ordinal);
+
+        internal async Task<bool> ConfirmEmpty(string teamId, string channelId)
+        {
+            var probe = await _client.Teams[teamId].Channels[channelId].Messages.GetAsync(request => request.QueryParameters.Top = 1);
+            return probe?.Value?.Count == 0 && string.IsNullOrEmpty(probe.OdataNextLink);
+        }
+
+        private string DeltaUrl(string teamId, string channelId, string token, bool filtered)
+        {
+            var url = $"{_client.RequestAdapter.BaseUrl}/teams/{teamId}/channels/{channelId}/messages/delta";
+            if (filtered) return $"{url}?$filter={Uri.EscapeDataString(BootstrapFilter)}";
+            return token == null ? url : $"{url}?$deltatoken={token}";
+        }
+
+        internal Task<DeltaGetResponse> ReadRoots(string teamId, string channelId, string token, bool filtered, string next)
+            => new DeltaRequestBuilder(next == null ? DeltaUrl(teamId, channelId, token, filtered) : Continuation(next),
+                _client.RequestAdapter).GetAsDeltaGetResponseAsync();
+
+        internal Task<ChatMessageCollectionResponse> ReadReplies(string teamId, string channelId, string parentId, string next)
+        {
+            var builder = _client.Teams[teamId].Channels[channelId].Messages[parentId].Replies;
+            return (next == null ? builder : builder.WithUrl(Continuation(next))).GetAsync();
+        }
+
+        internal string Next(string current, string next)
+        {
+            if (string.IsNullOrEmpty(next)) return null;
+            if (next == current) throw new InvalidOperationException("Graph repeated a Teams continuation.");
+            return Continuation(next);
+        }
+
+        private string Continuation(string link)
+        {
+            // The delegated client adds a bearer header. Only follow same-origin Graph links from state.
+            var graph = new Uri(_client.RequestAdapter.BaseUrl);
+            if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
+                || uri.Authority != graph.Authority || uri.UserInfo.Length != 0)
+                throw new InvalidOperationException("Invalid Teams channel page continuation.");
+            return link;
         }
 
         public async Task<ChannelRootMessagesPageResult> LoadRootMessages(
@@ -200,10 +253,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             // keep using the SDK serialiser for ChatMessage we construct the full URL ourselves
             // (with $deltatoken appended when we have one) and instantiate a DeltaRequestBuilder
             // against the existing RequestAdapter, then walk pages via PageIterator.
-            var baseUrl = $"{_client.RequestAdapter.BaseUrl}/teams/{teamId}/channels/{channelId}/messages/delta";
-            var initialUrl = channelDeltaInfo != null
-                ? $"{baseUrl}?$deltatoken={channelDeltaInfo.Token}"
-                : baseUrl;
+            var initialUrl = DeltaUrl(teamId, channelId, channelDeltaInfo?.Token, false);
             var rootMsgs = new List<ChatMessage>();
 
             try
@@ -211,9 +261,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                 return await LoadDelta(initialUrl, rootMsgs);
             }
             catch (ODataError failure) when (channelDeltaInfo == null && rootMsgs.Count == 0
-                && failure.ResponseStatusCode == 400
-                && string.Equals(failure.Error?.Code, "BadRequest", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(failure.Error?.Message, EmptyBootstrapError, StringComparison.Ordinal))
+                && IsEmptyBootstrapError(failure))
             {
                 // Graph can reject its own continuation for an empty initial channel view. Only
                 // attempt recovery after the ordinary list proves the WHOLE collection is empty.
@@ -221,11 +269,9 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
                 // Both requests use the same delegated client; no token or checkpoint is written here.
                 try
                 {
-                    var probe = await _client.Teams[teamId].Channels[channelId].Messages.GetAsync(
-                        request => request.QueryParameters.Top = 1);
-                    if (probe?.Value?.Count == 0 && string.IsNullOrEmpty(probe.OdataNextLink))
+                    if (await ConfirmEmpty(teamId, channelId))
                     {
-                        var recovered = await LoadDelta($"{baseUrl}?$filter={Uri.EscapeDataString(BootstrapFilter)}",
+                        var recovered = await LoadDelta(DeltaUrl(teamId, channelId, null, true),
                             new List<ChatMessage>());
                         if (recovered?.Completed == true
                             && !string.IsNullOrEmpty(StringUtils.ExtractCodeFromGraphUrl(recovered.Deltalink ?? "")))
@@ -252,7 +298,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             var deltaBuilder = new DeltaRequestBuilder(initialUrl, _client.RequestAdapter);
 
             var firstPage = await deltaBuilder.GetAsDeltaGetResponseAsync();
-            if (firstPage == null) return null;
+            if (firstPage?.Value == null) throw new GraphPageWithoutValueException(1);
 
             var (completed, deltaLink) = await ReadBoundedPages(firstPage, rootMsgs, TeamsCrawlPagingPolicy.MaxMessagesPerChannel,
                 new Dictionary<string, ParsableFactory<IParsable>>
@@ -276,10 +322,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             var allReplies = new List<ChatMessage>();
 
             var firstPage = await _client.Teams[teamId].Channels[channelId].Messages[messageId].Replies.GetAsync();
-            if (firstPage == null)
-            {
-                return new ChannelRepliesPageResult { Replies = allReplies, Completed = true };
-            }
+            if (firstPage?.Value == null) throw new GraphPageWithoutValueException(1);
 
             var (completed, _) = await ReadBoundedPages(firstPage, allReplies, TeamsCrawlPagingPolicy.MaxRepliesPerMessage);
             return new ChannelRepliesPageResult

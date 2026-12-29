@@ -13,6 +13,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using WebJob.Office365ActivityImporter.Engine;
+using WebJob.Office365ActivityImporter.Engine.Graph.Teams;
 
 namespace Tests.UnitTests
 {
@@ -57,6 +58,33 @@ namespace Tests.UnitTests
         public static void DeleteTable()
         {
             _table?.Delete();
+        }
+
+        [TestMethod]
+        public async Task TeamsPages_ReopenResumesAThreadWithoutPublishingItsDelta()
+        {
+            const string channelId = "19:contoso@thread.tacv2";
+            const string teamId = "contoso";
+            var table = _table ?? Skip();
+            var logger = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+            var tokens = new PersistedTeamChannelDeltaTokenStore(new AzureTableKeyValueStore(table, StatePartitions.TeamsChannels), logger);
+            var graph = new TeamsCrawlTests.StubGraphHandler()
+                .Json("/delta", "{\"value\":[{\"id\":\"parent\",\"reactions\":[]}],\"@odata.deltaLink\":\"https://graph.microsoft.com/v1.0/teams/contoso/channels/c/messages/delta?$deltatoken=next\"}")
+                .Json("/replies", "{\"value\":[{\"id\":\"reply\",\"reactions\":[]}]}");
+            var reader = new GraphChannelMessagesPageReader(TeamsCrawlTests.StubGraphHandler.Client(graph));
+            TeamsChannelPageBudget Open() => new TeamsChannelPageBudget(
+                new AzureTableKeyValueStore(table, StatePartitions.TeamsChannelPages), 1, logger);
+
+            var first = Open();
+            Assert.IsNull(await first.ReadChannel(reader, tokens, new ChannelWithReactions { Id = channelId }, teamId));
+            await first.CommitAfterPersistence(teamId);
+            Assert.IsNull(await tokens.GetDeltaToken(teamId, channelId));
+            var resumed = new ChannelWithReactions { Id = channelId };
+            var candidate = await Open().ReadChannel(reader, tokens, resumed, teamId);
+            Assert.AreEqual("next", candidate.Token);
+            Assert.AreEqual("reply", resumed.Messages.Single().Id);
+            Assert.AreEqual("parent", resumed.ImportScope.ReplyParents[resumed.Messages.Single()]);
+            Assert.IsNull(await tokens.GetDeltaToken(teamId, channelId), "Only the SQL commit path can advance the delta.");
         }
 
         [TestMethod]

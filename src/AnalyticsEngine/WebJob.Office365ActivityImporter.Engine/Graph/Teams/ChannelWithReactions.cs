@@ -43,6 +43,13 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
         internal bool HasImportRead { get; set; }
         internal DateTime? ReadFromCheckpointUtc { get; set; }
 
+        internal void MarkRead(TeamChannelDeltaTokenInfo checkpoint)
+        {
+            HasImportRead = true;
+            ReadFromCheckpointUtc = string.IsNullOrWhiteSpace(checkpoint?.Token) || checkpoint.LastUpdated == DateTime.MinValue
+                ? (DateTime?)null : checkpoint.LastUpdated.ToUniversalTime();
+        }
+
         /// <summary>
         /// Sort through messages found and decide what's new since last delta. Set on this object.
         /// The selection rule itself lives in <see cref="ChannelMessageScopeRules"/> so it can be
@@ -53,8 +60,11 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Teams
             // Process read messages & figure out which one is relevant.
             // I.e "liked" messages will be included in the delta, even if the message content hasn't changed. 
             // Read new reactions & messages only. Ignore the rest. 
-            var scope = ChannelMessageScopeRules.SelectNewMessagesAndReactions(rootMsgs, newSince);
+            SetImportScope(ChannelMessageScopeRules.SelectNewMessagesAndReactions(rootMsgs, newSince), logger);
+        }
 
+        internal void SetImportScope(ChannelMessageScope scope, ILogger logger)
+        {
             // Output the results
             if (scope.NewMessages.Count > 0 || scope.NewReactions.Count > 0)
             {
