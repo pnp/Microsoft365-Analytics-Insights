@@ -70,6 +70,7 @@ namespace Web.Dashboard
                 summaries.Add(new ClientSummary
                 {
                     AnonClientId = c.AnonClientId ?? string.Empty,
+                    UploadProtocolVersion = c.UploadProtocolVersion ?? 1,
                     Generated = c.Generated,
                     BuildVersionLabel = c.BuildVersionLabel,
                     ConfiguredImportsEnabledDescription = c.ConfiguredImportsEnabledDescription,

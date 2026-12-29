@@ -70,7 +70,6 @@ jobs:
         with:
           files: src/AnalyticsEngine/WebJob.Office365ActivityImporter/App.Release.config
         env:
-          StatsApiSecret: ${{ secrets.STATSAPISECRET }}
           StatsApiUrl: ${{ secrets.STATSAPIURL }}
       - name: Restore and build
         shell: pwsh

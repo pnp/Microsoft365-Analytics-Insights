@@ -180,8 +180,7 @@ public class DashboardAuthorizationTests
 [TestClass]
 public class TelemetryUploadEndpointTests
 {
-    /// <summary>Fixed and UTC: the signature is derived from Generated.Ticks, so it must round-trip exactly.</summary>
-    private static readonly DateTime Generated = new(2026, 8, 20, 9, 0, 0, DateTimeKind.Utc);
+    private static DateTime Generated => DateTime.UtcNow;
 
     [TestMethod]
     [DataRow(32)]

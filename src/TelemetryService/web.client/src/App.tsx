@@ -219,8 +219,8 @@ export default function App({ auth }: { auth: DashboardAuth }) {
                     <MessageBar intent="info">
                         <MessageBarBody>
                             <MessageBarTitle>No telemetry received yet</MessageBarTitle>
-                            Once an importer instance has StatsApiUrl and StatsApiSecret configured to point
-                            at this service, it will start reporting in.
+                            Check that the importer has anonymous reporting enabled and StatsApiUrl points
+                            to this service. New importers create a signing key on their first upload.
                         </MessageBarBody>
                     </MessageBar>
                 )}

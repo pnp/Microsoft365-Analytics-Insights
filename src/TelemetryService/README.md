@@ -19,9 +19,9 @@ installations (the AnalyticsEngine importer in
 
 - Receives `TelemetryPayload` POSTs from instances of
   [`WebApiStatsUploader`](../AnalyticsEngine/WebJob.Office365ActivityImporter.Engine/StatsUploader/WebApiStatsUploader.cs).
-- Validates the BCrypt-signed payload against a shared `TelemetrySecret`, within
+- Verifies each install's signed report and rejects stale or repeated reports, within
   [size and rate limits](#upload-limits) for the anonymous upload endpoint.
-- Upserts the latest report into a Cosmos DB "current" container and appends
+- Conditionally writes the latest report into a Cosmos DB "current" container and appends
   a per-update row to a "history" container (see
   [`CosmosTelemetrySaveAdaptor`](Web.Server/Storage/CosmosTelemetrySaveAdaptor.cs)).
 - Exposes an Entra-protected read API + React dashboard that surfaces
@@ -44,26 +44,39 @@ values with older reports that included unbucketed volumes and custom tables.
 
 | Method | Path | Purpose | Auth |
 | --- | --- | --- | --- |
-| `POST` | `/api/Telemetry` | Receive a `TelemetryPayload` from an importer instance. | BCrypt signature against `TelemetrySecret` (see [`AnonUsageStatsModel.IsValidSecretForThisObject`](../AnalyticsEngine/Common/UsageReporting/AnonUsageStatsModel.cs)). Anonymous, so [size and rate limited](#upload-limits). |
+| `POST` | `/api/Telemetry` | Receive a `TelemetryPayload` from an importer instance. | [Per-install signature](#auth-model), or legacy during the transition. Anonymous, so [size and rate limited](#upload-limits). |
 | `GET`  | `/api/auth/config` | Public MSAL configuration (authority, client ID and API scope; no secrets). | Anonymous. |
 | `GET`  | `/api/Telemetry/stats` | Aggregated headline figures (client count, total rows / size, last update, per-table totals, per-schema totals, build adoption, import-feature adoption, reporting freshness and deployment-size distribution). | Entra token with `Telemetry.Read` scope and `Telemetry.Dashboard.Read` role. |
 | `GET`  | `/api/Telemetry/clients` | Per-client summary rows for the dashboard table. | Entra token with `Telemetry.Read` scope and `Telemetry.Dashboard.Read` role. |
 
 ### Auth model
 
-- **Uploads** (`POST /api/Telemetry`) are gated by a shared-secret BCrypt
-  signature: the importer hashes `<TelemetrySecret> + StatsModel.Generated.Ticks`
-  and the receiver re-verifies it. Both sides must hold the same secret
-  (`TelemetrySecret` here, `StatsApiSecret` on the importer).
+- **Uploads** (`POST /api/Telemetry`) require no sign-in. With
+  [`SignedTelemetry`](../AnalyticsEngine/Common/UsageReporting/SignedTelemetry.cs),
+  `StatsModel.UploadProtocolVersion` is `2`. `X-Telemetry-Public-Key` carries
+  the Base64 RSA-2048 modulus (unsigned big-endian, exponent 65537). The ID is
+  `v2-` plus the lowercase hex SHA-256 digest of those 256 bytes. The service
+  checks that binding on **every** request, so there is no first-writer key
+  registration or tenant lookup. `X-Telemetry-Signature` carries a Base64
+  RSASSA-PKCS1-v1_5/SHA-256 signature of the **exact UTF-8 JSON bytes**, including
+  the ID, UTC `Generated` time, version and all figures. Don't reformat the JSON.
+  Neither the private key nor the runtime credential travels with the report.
 
-  Treat this endpoint as **public**. The secret is substituted into every
-  importer release package, so anyone can read it: a valid signature shows that
-  a payload was built by importer code, not which install sent it or that its
-  figures are genuine, and it covers only the timestamp, not the body. The
-  service therefore limits what an anonymous caller can cost — see
-  [Upload limits](#upload-limits). Proving where an upload came from would need
-  a per-install credential, which a public package cannot hold; that is a
-  protocol change, not something these limits attempt.
+  **Legacy** reports have no version or proof headers. The original BCrypt
+  `Secret` covers only `TelemetrySecret + Generated.Ticks`; old packages contain
+  that shared value. Legacy reports can never address v2 IDs. See
+  [rollout](#rolling-out-signed-uploads) for the fixed 90-day limit.
+
+  Both methods require `Generated` within 15 minutes of server UTC and newer than
+  that ID's current report. A Cosmos create or ETag-conditional replace arbitrates
+  concurrent requests across instances and restarts. A replay or lost race returns
+  `409` without appending history. Current and history are separate containers,
+  not a transaction: if the history write fails, current can advance without that
+  history entry. The importer retries with a fresh report on a later cycle.
+
+  Treat this endpoint as **public**. Anyone can create an anonymous key. V2
+  proves continuity and integrity, not the existence of a deployment or the
+  correctness of its figures. Keep the [upload limits](#upload-limits).
 - **Dashboard reads** require a delegated Entra access token. The API checks
   both the `Telemetry.Read` scope and the `Telemetry.Dashboard.Read` app role,
   so only explicitly assigned users or groups can view the reports. The SPA
@@ -133,8 +146,7 @@ values with older reports that included unbucketed volumes and custom tables.
 
 ### Upload limits
 
-The upload endpoint has to stay anonymous (importers have no Entra identity),
-and the signing secret is public (see the auth model above), so these limits
+The upload endpoint has to stay anonymous, so these limits
 are what bound the cost of a request. See
 [`UploadLimits`](Web.Server/Startup/UploadLimits.cs),
 [`UploadSignature`](Web.Server/Auth/UploadSignature.cs), and
@@ -142,9 +154,9 @@ are what bound the cost of a request. See
 
 | Limit | Value | What a caller over it gets |
 | --- | --- | --- |
-| Signature shape | Exactly what importers send: `$2a$04$` followed by 53 characters of bcrypt salt and hash (60 in all). Checked **before** BCrypt runs. | `401`, and a warning in the log that names the expected shape (never the value). |
+| Signature and time | V2: fixed-size RSA key and proof. Legacy: `$2a$04$` followed by 53 characters, checked **before** BCrypt runs. UTC time within ±15 minutes. | `401` for invalid proof, time or expired legacy support; `409` for a replay or concurrent update. |
 | Request body | 1 MiB (`UploadLimits.MaxRequestBodyBytes`). | `413`. |
-| Client ID and table metrics | A 32-digit hexadecimal ID, or a 64-digit hexadecimal legacy ID. Up to 1,024 tables; each has a name, 0 to 1 trillion rows and 0 to 1 billion MiB allocated. Older reports without a table schema are still accepted. | `400`; nothing is stored. |
+| Client ID and table metrics | A v2 key fingerprint, or a 32- or 64-digit hexadecimal legacy ID. Up to 1,024 tables; each has a name, 0 to 1 trillion rows and 0 to 1 billion MiB allocated. Older reports without a table schema are still accepted. | `400` for an invalid shape; nothing is stored. |
 | Requests per IP address | 30 an hour (fixed window), configurable with `MaxUploadsPerAddressPerHour`. Every request counts, accepted or not. IPv6 addresses are counted per `/64`. | `429` with `Retry-After`. |
 
 - **Why the signature shape is checked first.** A bcrypt hash names its own
@@ -152,15 +164,12 @@ are what bound the cost of a request. See
   rounds, for any cost up to 31. Without the check, one anonymous request
   could make the server spend minutes or hours of CPU before anything was
   authenticated. A rate limit cannot help there, because it acts before a
-  request, not during one. Importers sign with
+  request, not during one. Legacy importers sign with
   `StringUtils.GetHashedStringWithSalt`, which has always used cost 4 (about a
   millisecond to verify), so a signature of any other shape cannot be genuine.
   A malformed signature used to make BCrypt throw, which surfaced as a `500`;
   it is now a `401`. `SignatureFromTheImporterCode_HasTheShapeTheServerAccepts`
-  fails if the client's signing ever changes, and the workflow runs it on pull
-  requests that touch `Common/DataUtils`, where that code lives, so a change
-  that would get every importer of the new build refused is caught before it
-  ships.
+  checks the old client format locally.
 - **Why 1 MiB.** An importer sends one report a day: a row for each table in
   its database (a couple of hundred rows at about 100 bytes) plus, when
   adoption metrics are on, roughly 500 bytes per licence SKU — about 40 KB for
@@ -286,6 +295,8 @@ only injection point early enough.
 
 [`.github/workflows/telemetry-service.yml`](../../.github/workflows/telemetry-service.yml)
 builds, lints and tests both halves before deployment on relevant pushes to `main`.
+Before the first such push with v2 support, [configure the original rollout
+instant](#rolling-out-signed-uploads) on the receiver to keep accepting old clients.
 PRs do not run this workflow: run the server tests and client lint/tests **locally
 before merging**, including for changes to shared upload/signature code, and record
 the tested commit plus exact commands/results in the PR.
@@ -334,7 +345,8 @@ for container data usage and the largest reported logical partition.
 
 | Key | Required | Description |
 | --- | --- | --- |
-| `TelemetrySecret` | yes | Shared secret used to verify the BCrypt signature on incoming payloads. Must match the importer-side `StatsApiSecret`. |
+| `TelemetryRolloutUtc` | legacy only | Original rollout instant (`yyyy-MM-ddTHH:mm:ssZ`). Absent, malformed, future or at least 90 days ago: v2 only. |
+| `TelemetrySecret` | legacy only | Existing verifier matching old importers' `StatsApiSecret`. Missing, blank or unresolved Key Vault reference disables legacy uploads. |
 | `AzureAd:Instance` | yes | Entra authority base URL. Use `https://login.microsoftonline.com/`. |
 | `AzureAd:TenantId` | yes | Tenant containing the dashboard app registration. |
 | `AzureAd:ClientId` | yes | Client ID of the single-tenant SPA/API app registration. |
@@ -366,13 +378,12 @@ Use one single-tenant app registration for the SPA and API:
 5. Grant tenant admin consent for the delegated scope.
 
 The upload endpoint does not use Entra authentication because deployed
-importers authenticate each payload with the shared signature instead.
+importers sign each payload locally instead.
 
 Local development: use `dotnet user-secrets` so secrets stay out of source
 control. Example:
 
 ```pwsh
-dotnet user-secrets set "TelemetrySecret" "<your-secret>" --project Web.Server
 dotnet user-secrets set "AzureAd:TenantId" "00000000-0000-0000-0000-000000000000" --project Web.Server
 dotnet user-secrets set "AzureAd:ClientId" "00000000-0000-0000-0000-000000000000" --project Web.Server
 dotnet user-secrets set "CosmosDb:AccountEndpoint" "https://myaccount.documents.azure.com:443/" --project Web.Server
@@ -428,8 +439,7 @@ your approved secure backup system.
 - Permission to create resources and role assignments in the subscription.
 - Permission to create an Entra app registration and assign its app role.
 - A globally unique App Service name.
-- The upload signing secret. It must match `StatsApiSecret` in every importer
-  that sends telemetry to this service.
+- Only for the legacy transition: the old verifier and original rollout instant.
 - For the MISE compliance KPI (Microsoft-internal deployments only): a
   subscription App Service has enabled for first-party authentication, so it
   accepts `WEBSITE_LOAD_FIRST_PARTY_AUTH`. Anywhere else, pass
@@ -452,15 +462,36 @@ reproduced:
 - App Service name and resource-name prefix;
 - VNet and subnet CIDR prefixes;
 - Entra app display name, if changed from the default;
-- `TelemetrySecret` / importer `StatsApiSecret`.
+- during the transition only: `TelemetrySecret` and `TelemetryRolloutUtc`.
 
-Azure resource configuration is reproducible from Bicep. The signing secret is
-stored in Key Vault after deployment, but the deployer still needs an approved
-copy when rebuilding an environment from scratch.
+### Rolling out signed uploads
+
+1. **Receiver first.** Before deploying the updated API to a service with old
+   clients, record the operator-approved rollout instant once, in UTC. Supply
+   `-TelemetryRolloutUtc "<original-UTC-instant>"` to both preview and deploy
+   commands below, and supply the old verifier from approved secret storage via
+   `TELEMETRY_SERVICE_SECRET`. For a code-only rollout, set `TelemetryRolloutUtc`
+   and retain the existing `TelemetrySecret` Key Vault reference **before** the
+   code goes live. Use the same instant on every instance and in drift settings.
+   A new v2-only deployment needs neither setting. When an existing site has
+   a legacy verifier but no rollout instant, the script requires an explicit
+   instant or `-DisableLegacyUploads` rather than silently cutting off clients.
+2. **Upgrade the importers.** New packages contain the endpoint only. They never
+   downgrade on rejection. In **Reporting clients → Upload method**, distinguish
+   legacy rows (including pre-version records) from v2. The first v2 report
+   starts a separate ID; old history and annotations are not linked. Counts of
+   IDs can therefore exceed the number of installations.
+3. **Do not restart the clock.** `deploy.ps1` retains an existing site's instant
+   and refuses changes. Use that original value when rebuilding. Legacy support
+   ends automatically at exactly `rollout + 90 days`, not 90 days after any
+   restart or last upload. Upgrade old importers before then or their reports
+   get `401`; importing continues. Redeploy with `-DisableLegacyUploads` to
+   remove both settings, remove the drift parameter and retire the old vault
+   secret and obsolete package-build secret separately.
 
 ### Preview the deployment
 
-From the repository root, set the secret for the current PowerShell process:
+From the repository root, **only during the transition**, set the verifier for the current PowerShell process:
 
 ```pwsh
 $env:TELEMETRY_SERVICE_SECRET = "<existing-importer-StatsApiSecret>"
@@ -503,7 +534,7 @@ Run the same command without `-WhatIf`:
   -AppIntegrationSubnetPrefix "<app-service-subnet-cidr>" `
   -PrivateEndpointSubnetPrefix "<private-endpoint-subnet-cidr>"
 
-Remove-Item Env:TELEMETRY_SERVICE_SECRET
+Remove-Item Env:TELEMETRY_SERVICE_SECRET -ErrorAction SilentlyContinue
 ```
 
 The deployment is idempotent. Reusing the same values updates the existing
@@ -523,11 +554,11 @@ The script:
 5. deploys the ARM template, including non-enforcing App Service
    Authentication and the MISE v2 settings, using a temporary parameters file
    that is deleted afterward;
-6. stores the signing secret in private Key Vault;
+6. during the legacy transition, stores the verifier in private Key Vault;
 7. builds and ZIP-deploys the application using Entra authentication;
 8. verifies health, application authorization, EasyAuth configuration and
    runtime version, the MISE settings and Windows hosting, Cosmos/Key Vault
-   network isolation, private endpoints and the Key Vault reference.
+   network isolation, private endpoints and any legacy Key Vault reference.
 
 Tenant admin consent might need to be granted manually after deployment. The
 assigned dashboard user can otherwise be prompted for delegated
@@ -759,18 +790,26 @@ paths. Deployed importers do not send Entra tokens to the upload endpoint.
 
 ## Importer side — pointing an installation at this service
 
-The importer reads two values from its `App.config` / Azure app settings
+The importer reads the HTTPS endpoint from its `App.config` / Azure app settings
 (see [`Common/Entities/Config/AppConfig.cs`](../AnalyticsEngine/Common/Entities/Config/AppConfig.cs)):
 
 | Importer key | Set to |
 | --- | --- |
 | `StatsApiUrl` | Full POST URL of this service, e.g. `https://telemetry.example.com/api/Telemetry`. |
-| `StatsApiSecret` | The same value as this service's `TelemetrySecret`. |
 
-When both are set, the importer uploads an anonymised
-[`AnonUsageStatsModel`](../AnalyticsEngine/Common/UsageReporting/AnonUsageStatsModel.cs)
-at the end of each successful import cycle. If either is empty, telemetry
-uploading is silently skipped.
+Reporting defaults on. To opt out, untick **Allow anonymous usage reporting**
+in **Review & deploy** and redeploy. The latest applied configuration is checked
+before signing. Successful reports are throttled to once a day.
+
+The first upload creates an encrypted signing key in the existing `AnalyticsState`
+table (`TelemetrySigning` partition, `v2` row), using the runtime app secret or
+certificate for protection. Preserve both across redeployments, including their
+access controls. Never copy this credential between installations. Clearing SQL
+report history does not reset the ID. If storage or decryption fails (including
+after a credential change), reporting fails without replacing the key or stopping
+imports. Restore access or the original credential; if permanently lost, remove
+only that signing row to start a **new anonymous installation** on the next due
+upload. No extra Entra consent, Azure role or upload sign-in is required.
 
 ## Running locally
 

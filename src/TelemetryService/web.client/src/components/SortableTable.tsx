@@ -46,6 +46,7 @@ const useStyles = makeStyles({
 export function SortableTable<T>({
     items,
     columns,
+    className,
     rowKey,
     initialSortKey,
     initialDescending = true,
@@ -53,6 +54,7 @@ export function SortableTable<T>({
 }: {
     items: T[];
     columns: Column<T>[];
+    className?: string;
     rowKey: (item: T) => string;
     initialSortKey?: string;
     initialDescending?: boolean;
@@ -96,7 +98,7 @@ export function SortableTable<T>({
     }
 
     return (
-        <Table size="small" aria-label="Telemetry data">
+        <Table size="small" className={className} aria-label="Telemetry data">
             <TableHeader>
                 <TableRow>
                     {columns.map(c => (

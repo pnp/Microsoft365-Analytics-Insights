@@ -13,9 +13,8 @@ namespace Web.Startup
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The upload endpoint has to stay anonymous, because importers have no Entra identity. The secret that signs
-    /// uploads ships inside every importer package, so a valid signature shows that a payload was built by importer
-    /// code, not which install sent it or whether it is genuine. Each accepted upload costs a Cosmos read and two
+    /// Uploads stay anonymous. Anyone can create a fresh signing key, so a valid signature proves continuity
+    /// for one ID, not that the installation or its figures are genuine. Each accepted upload costs a Cosmos read and two
     /// writes, and adds a document to the history container. These limits are what bound that cost.
     /// </para>
     /// <para>

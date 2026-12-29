@@ -33,6 +33,7 @@ const useStyles = makeStyles({
     },
     search: { minWidth: '260px' },
     count: { color: tokens.colorNeutralForeground3 },
+    clientsTable: { tableLayout: 'auto' },
     mono: {
         fontFamily: tokens.fontFamilyMonospace,
         fontSize: tokens.fontSizeBase200,
@@ -134,6 +135,12 @@ export default function ClientsTab({ clients, onSaveAnnotation }: {
             sortValue: c => (c.generated ? new Date(c.generated).getTime() : 0),
         },
         {
+            key: 'protocol',
+            header: 'Upload method',
+            render: c => c.uploadProtocolVersion === 2 ? 'Per-install key (v2)' : 'Legacy (v1)',
+            sortValue: c => c.uploadProtocolVersion,
+        },
+        {
             key: 'build',
             header: 'Build',
             render: c => c.buildVersionLabel ?? '—',
@@ -195,9 +202,8 @@ export default function ClientsTab({ clients, onSaveAnnotation }: {
         <Section
             title="Reporting clients"
             description={
-                'One row per installation. Client IDs are random and contain nothing about the tenant, so an ' +
-                'installation can only be identified if its operator gives us their ID — names below are entered ' +
-                'by maintainers, never reported by the client.'
+                'One row per anonymous ID. Upgrading to v2 or replacing a lost key starts a new row. ' +
+                'The upload method applies to the last report. Names are entered by maintainers, never by the importer.'
             }
         >
             <div className={styles.toolbar}>
@@ -217,6 +223,7 @@ export default function ClientsTab({ clients, onSaveAnnotation }: {
 
             <Surface>
                 <SortableTable
+                    className={styles.clientsTable}
                     items={filtered}
                     columns={columns}
                     rowKey={c => c.anonClientId}

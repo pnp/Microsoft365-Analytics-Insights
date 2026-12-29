@@ -1020,7 +1020,7 @@ namespace App.ControlPanel.Engine
         /// <para>
         /// That is not a small set. <c>AppConfig</c> reads around 37 app settings and the installer writes
         /// roughly a dozen; the rest are operator-tunable and would be lost on each upgrade - including
-        /// <c>TenantDomain</c>, <c>StatsApiSecret</c>, <c>UseClientCertificate</c>, every import-tuning knob
+        /// <c>TenantDomain</c>, <c>StatsApiUrl</c>, <c>UseClientCertificate</c>, every import-tuning knob
         /// (<c>ImportAggressiveness</c>, <c>ChunkSize</c>, <c>MaxSqlCommitConcurrency</c>, the
         /// <c>CopilotInteractionHistory*</c> values...), and <c>UserGroupsFilter</c>.
         /// </para>

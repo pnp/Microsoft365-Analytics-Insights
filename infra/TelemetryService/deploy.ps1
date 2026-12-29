@@ -35,6 +35,10 @@ param(
 
     [string] $TelemetrySecretEnvironmentVariableName = 'TELEMETRY_SERVICE_SECRET',
 
+    # The original instant, never the time of this deployment. Existing sites retain their value.
+    [string] $TelemetryRolloutUtc = '',
+    [switch] $DisableLegacyUploads,
+
     # Client ID of the dashboard app registration. Optional: when omitted, the one already
     # configured on an existing site is used, and a registration is only created for a new site.
     [string] $AzureAdClientId,
@@ -353,12 +357,13 @@ function Test-IsLinuxWebApp {
     return ($reserved -eq $true) -or ("$kind" -match 'linux')
 }
 
-function Get-ConfiguredEntraClientId {
+function Get-ConfiguredAppSetting([string] $Name, [switch] $NameOnly) {
+    $field = if ($NameOnly) { 'name' } else { 'value' }
     $configured = Invoke-AzCli -Arguments @(
         'webapp', 'config', 'appsettings', 'list',
         '--resource-group', $ResourceGroupName,
         '--name', $WebAppName,
-        '--query', "[?name=='AzureAd__ClientId'].value | [0]",
+        '--query', "[?name=='$Name'].$field | [0]",
         '--output', 'tsv'
     )
 
@@ -366,6 +371,36 @@ function Get-ConfiguredEntraClientId {
         return $null
     }
     return $configured.Trim()
+}
+
+function Resolve-TelemetryRolloutUtc {
+    param([string] $Requested, [switch] $DisableLegacy, [object] $ExistingSite, [object] $ResumeRecord)
+    if ($DisableLegacy) {
+        if ($Requested) { throw 'Choose either -TelemetryRolloutUtc or -DisableLegacyUploads.' }
+        return ''
+    }
+
+    $recorded = Get-ObjectPropertyValue -InputObject $ResumeRecord -Path @('telemetryRolloutUtc')
+    $configured = if ($ExistingSite) { Get-ConfiguredAppSetting 'TelemetryRolloutUtc' }
+    foreach ($original in @($recorded, $configured)) {
+        if (!$original) { continue }
+        if ($Requested -and $original -cne $Requested) {
+            throw 'Cannot change the original telemetry rollout instant on redeploy.'
+        }
+        $Requested = $original
+    }
+    if (!$Requested) {
+        if ($ExistingSite -and (Get-ConfiguredAppSetting 'TelemetrySecret' -NameOnly)) {
+            throw 'An existing legacy verifier needs -TelemetryRolloutUtc or explicit -DisableLegacyUploads.'
+        }
+        return ''
+    }
+    $instant = [DateTimeOffset]::MinValue
+    if (![DateTimeOffset]::TryParseExact($Requested, "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$instant)) {
+        throw 'TelemetryRolloutUtc must be a UTC instant in yyyy-MM-ddTHH:mm:ssZ format.'
+    }
+    return $Requested
 }
 
 function Find-EntraApplicationsByDisplayName {
@@ -815,6 +850,7 @@ function Write-ReplacementRecord {
         siteName = $WebAppName
         planId = Get-WebAppPlanId -WebApp $WebApp
         clientId = $ClientId
+        telemetryRolloutUtc = $TelemetryRolloutUtc
         managedIdentityPrincipalId = $ManagedIdentityPrincipalId
         roleAssignments = @($RoleAssignments)
         createdUtc = [DateTime]::UtcNow.ToString('o')
@@ -1046,6 +1082,7 @@ function Remove-LinuxWebApp {
 function New-DeploymentParameterFile {
     param(
         [Parameter(Mandatory)]
+        [AllowEmptyString()]
         [string] $TelemetrySecret,
 
         [Parameter(Mandatory)]
@@ -1070,6 +1107,7 @@ function New-DeploymentParameterFile {
             historyAlertActionGroupId = @{ value = $HistoryAlertActionGroupId }
             historyDataUsageThresholdGiB = @{ value = $HistoryDataUsageThresholdGiB }
             historyPartitionStatisticsMode = @{ value = $HistoryPartitionStatisticsMode }
+            telemetryRolloutUtc = @{ value = $TelemetryRolloutUtc }
             telemetrySecret = @{ value = $TelemetrySecret }
             tags = @{
                 value = @{
@@ -1324,20 +1362,22 @@ function Test-TelemetryDeployment {
         throw 'Key Vault public network access is not disabled.'
     }
 
-    $configReferences = Invoke-AzRestJson -Method get `
-        -Uri "https://management.azure.com$webAppResourceId/config/configreferences/appsettings?api-version=2026-07-15"
-    $telemetrySecretReference = @(Get-ObjectPropertyValue -InputObject $configReferences -Path @('value')) |
-        Where-Object { $_.name -eq 'TelemetrySecret' -or $_.id -match '/TelemetrySecret$' } |
-        Select-Object -First 1
-    $statusValue = Get-ObjectPropertyValue -InputObject $telemetrySecretReference -Path @('properties', 'status')
-    $referenceStatus = if ($statusValue -is [string]) {
-        $statusValue
-    }
-    else {
-        Get-ObjectPropertyValue -InputObject $telemetrySecretReference -Path @('properties', 'status', 'name')
-    }
-    if ($referenceStatus -ne 'Resolved') {
-        throw "TelemetrySecret Key Vault reference status is '$referenceStatus'; expected 'Resolved'."
+    if ($TelemetryRolloutUtc) {
+        $configReferences = Invoke-AzRestJson -Method get `
+            -Uri "https://management.azure.com$webAppResourceId/config/configreferences/appsettings?api-version=2026-07-15"
+        $telemetrySecretReference = @(Get-ObjectPropertyValue -InputObject $configReferences -Path @('value')) |
+            Where-Object { $_.name -eq 'TelemetrySecret' -or $_.id -match '/TelemetrySecret$' } |
+            Select-Object -First 1
+        $statusValue = Get-ObjectPropertyValue -InputObject $telemetrySecretReference -Path @('properties', 'status')
+        $referenceStatus = if ($statusValue -is [string]) {
+            $statusValue
+        }
+        else {
+            Get-ObjectPropertyValue -InputObject $telemetrySecretReference -Path @('properties', 'status', 'name')
+        }
+        if ($referenceStatus -ne 'Resolved') {
+            throw "TelemetrySecret Key Vault reference status is '$referenceStatus'; expected 'Resolved'."
+        }
     }
 
     $privateEndpoints = @(Invoke-AzCli -Arguments @(
@@ -1365,6 +1405,16 @@ if ($replacementRecord) {
 }
 
 $existingWebApp = Get-ExistingWebApp
+$TelemetryRolloutUtc = Resolve-TelemetryRolloutUtc -Requested $TelemetryRolloutUtc `
+    -DisableLegacy:$DisableLegacyUploads -ExistingSite $existingWebApp -ResumeRecord $replacementRecord
+$telemetrySecret = ''
+if ($TelemetryRolloutUtc) {
+    $telemetrySecret = [Environment]::GetEnvironmentVariable($TelemetrySecretEnvironmentVariableName)
+    if ([string]::IsNullOrWhiteSpace($telemetrySecret)) {
+        if ($WhatIf) { $telemetrySecret = 'synthetic-validation-secret' }
+        else { throw "Set '$TelemetrySecretEnvironmentVariableName' for legacy uploads or pass -DisableLegacyUploads." }
+    }
+}
 $replaceLinuxSite = $false
 if ($existingWebApp -and (Test-IsLinuxWebApp -WebApp $existingWebApp)) {
     $linuxMessage = "App Service '$WebAppName' runs on Linux, and this template deploys it on Windows: App Service Authentication on Linux validated tokens with MISE v1, which does not satisfy the MISE compliance KPI. " +
@@ -1388,7 +1438,7 @@ if ($replacementRecord -and (-not $existingWebApp -or -not (Test-IsLinuxWebApp -
 # be swapped for a different one just because the original can no longer be found by name.
 $expectedClientId = if ($replacementRecord) { $replacementRecord.clientId } else { $AzureAdClientId }
 if ($existingWebApp) {
-    $configuredClientId = Get-ConfiguredEntraClientId
+    $configuredClientId = Get-ConfiguredAppSetting 'AzureAd__ClientId'
     if (-not $expectedClientId) {
         $expectedClientId = $configuredClientId
     }
@@ -1416,16 +1466,6 @@ else {
     $entraApplication = Get-OrCreateEntraApplication -RedirectUri $redirectUri -ExpectedClientId $expectedClientId
     Grant-CurrentUserDashboardAccess -EntraApplication $entraApplication
     $clientId = $entraApplication.AppId
-}
-
-$telemetrySecret = [Environment]::GetEnvironmentVariable($TelemetrySecretEnvironmentVariableName)
-if ([string]::IsNullOrWhiteSpace($telemetrySecret)) {
-    if ($WhatIf) {
-        $telemetrySecret = 'synthetic-validation-secret'
-    }
-    else {
-        throw "Environment variable '$TelemetrySecretEnvironmentVariableName' must contain the telemetry signing secret."
-    }
 }
 
 $templateFile = Join-Path $PSScriptRoot 'azuredeploy.json'

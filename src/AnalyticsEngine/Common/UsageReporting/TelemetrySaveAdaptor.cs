@@ -10,8 +10,8 @@ namespace UsageReporting
     /// </summary>
     public interface ITelemetrySaveAdaptor
     {
-        Task<AnonUsageStatsModel> LoadCurrentRecordByClientId(AnonUsageStatsModel model);
-        Task SaveOrUpdate(AnonUsageStatsModel newVersion);
+        Task<(AnonUsageStatsModel Report, string Version)> LoadCurrentRecordByClientId(AnonUsageStatsModel model);
+        Task<bool> SaveOrUpdate(AnonUsageStatsModel newVersion, string expectedVersion);
     }
 
     /// <summary>
@@ -38,25 +38,25 @@ namespace UsageReporting
             _logger = logger;
         }
 
-        public async Task SaveOrUpdate(AnonUsageStatsModel updateFromClientWithNewId)
+        public async Task<bool> SaveOrUpdate(AnonUsageStatsModel updateFromClientWithNewId)
         {
             if (updateFromClientWithNewId is null)
             {
                 throw new ArgumentNullException(nameof(updateFromClientWithNewId));
             }
 
-            var report = await _telemetrySaveAdaptor.LoadCurrentRecordByClientId(updateFromClientWithNewId);
+            var (report, version) = await _telemetrySaveAdaptor.LoadCurrentRecordByClientId(updateFromClientWithNewId);
             if (report is null)
             {
                 _logger.LogInformation($"Saving new stats from unseen client");
-                await _telemetrySaveAdaptor.SaveOrUpdate(updateFromClientWithNewId);
+                return await _telemetrySaveAdaptor.SaveOrUpdate(updateFromClientWithNewId, null);
             }
             else
             {
-                // Merge reports
+                if (report.Generated >= updateFromClientWithNewId.Generated) return false;
                 _logger.LogInformation($"Updating stats from previous client");
                 var newReport = report.UpdateWith(updateFromClientWithNewId);
-                await _telemetrySaveAdaptor.SaveOrUpdate(newReport);
+                return await _telemetrySaveAdaptor.SaveOrUpdate(newReport, version);
             }
         }
     }

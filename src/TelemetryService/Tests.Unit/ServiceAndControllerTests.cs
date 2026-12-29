@@ -67,9 +67,6 @@ public class TelemetryControllerTests
         var config = BuildConfig(Secret);
         if (overrideSecret != null)
         {
-            // TelemetrySecret is a *required* config value, so WebAppConfig refuses to construct
-            // without it (covered in WebAppConfigTests). Blanking it afterwards is the only way to
-            // reach the controller's own defence-in-depth guard.
             config.TelemetrySecret = overrideSecret;
         }
 
@@ -90,6 +87,7 @@ public class TelemetryControllerTests
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["TelemetrySecret"] = secret ?? string.Empty,
+                ["TelemetryRolloutUtc"] = DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture),
                 ["CosmosDb:AccountEndpoint"] = "https://example.documents.azure.com:443/",
                 ["CosmosDb:DatabaseName"] = "Telemetry",
                 ["CosmosDb:ContainerNameCurrent"] = "Current",
@@ -113,7 +111,7 @@ public class TelemetryControllerTests
         var store = new FakeTelemetryStore();
         var controller = BuildController(store);
 
-        var result = await controller.Post(ValidPayload());
+        var result = await controller.AcceptAsync(ValidPayload());
 
         Assert.IsInstanceOfType(result, typeof(OkResult));
         Assert.HasCount(1, store.SavedModels);
@@ -128,7 +126,7 @@ public class TelemetryControllerTests
         var payload = ValidPayload();
         payload.Secret = new TelemetryPayload(TestData.Client("x", DateTime.UtcNow), "a-different-secret").Secret;
 
-        var result = await controller.Post(payload);
+        var result = await controller.AcceptAsync(payload);
 
         Assert.IsInstanceOfType(result, typeof(UnauthorizedResult));
         Assert.IsEmpty(store.SavedModels, "An unauthorised payload must never reach the store.");
@@ -140,7 +138,7 @@ public class TelemetryControllerTests
         var store = new FakeTelemetryStore();
         var controller = BuildController(store);
 
-        var result = await controller.Post(null!);
+        var result = await controller.AcceptAsync(null);
 
         Assert.IsInstanceOfType(result, typeof(BadRequestResult));
         Assert.IsEmpty(store.SavedModels);
@@ -155,18 +153,18 @@ public class TelemetryControllerTests
         // No AnonClientId / Generated => IsValid is false.
         var payload = new TelemetryPayload { StatsModel = new AnonUsageStatsModel(), Secret = "whatever" };
 
-        var result = await controller.Post(payload);
+        var result = await controller.AcceptAsync(payload);
 
         Assert.IsInstanceOfType(result, typeof(BadRequestResult));
     }
 
     [TestMethod]
-    public async Task Post_ServerWithNoConfiguredSecret_FailsLoudlyRatherThanAcceptingAnything()
+    public async Task Legacy_ServerWithNoConfiguredSecret_RefusesUpload()
     {
         var store = new FakeTelemetryStore();
         var controller = BuildController(store, overrideSecret: string.Empty);
 
-        await Assert.ThrowsAsync<Exception>(() => controller.Post(ValidPayload()));
+        Assert.IsInstanceOfType<UnauthorizedResult>(await controller.AcceptAsync(ValidPayload()));
         Assert.IsEmpty(store.SavedModels);
     }
 
@@ -230,13 +228,21 @@ public class WebAppConfigTests
     }
 
     [TestMethod]
-    public void MissingRequiredValue_ThrowsWithThePropertyName()
+    public void LegacyWindow_IsAnchoredToExplicitUtcRollout_EvenAfterRestart()
     {
         var values = Minimum();
+        var start = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        Assert.IsFalse(new WebAppConfig(Config(values)).AcceptsLegacy(start));
+        values["TelemetryRolloutUtc"] = "2030-01-01";
+        Assert.IsFalse(new WebAppConfig(Config(values)).AcceptsLegacy(start));
+        values["TelemetryRolloutUtc"] = "2030-01-01T12:00:00Z";
+        var config = new WebAppConfig(Config(values));
+        Assert.IsFalse(config.AcceptsLegacy(start.AddTicks(-1)));
+        Assert.IsTrue(config.AcceptsLegacy(start));
+        Assert.IsTrue(config.AcceptsLegacy(start.AddDays(90).AddTicks(-1)));
+        Assert.IsFalse(new WebAppConfig(Config(values)).AcceptsLegacy(start.AddDays(90)));
         values.Remove("TelemetrySecret");
-
-        var ex = Assert.Throws<ConfigurationMissingException>(() => new WebAppConfig(Config(values)));
-        StringAssert.Contains(ex.Message, nameof(WebAppConfig.TelemetrySecret));
+        Assert.IsFalse(new WebAppConfig(Config(values)).AcceptsLegacy(start));
     }
 
     [TestMethod]

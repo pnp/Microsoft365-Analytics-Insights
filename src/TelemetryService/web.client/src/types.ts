@@ -103,6 +103,7 @@ export interface DashboardStats {
 
 export interface ClientSummary {
     anonClientId: string;
+    uploadProtocolVersion: number;
     generated: string | null;
     buildVersionLabel: string | null;
     configuredImportsEnabledDescription: string | null;

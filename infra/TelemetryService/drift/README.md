@@ -59,6 +59,8 @@ repository secrets and variables, reusing what `telemetry-service.yml` already n
 }
 ```
 
+When accepting old importers, include `telemetryRolloutUtc` with the **original** rollout
+instant (`yyyy-MM-ddTHH:mm:ssZ`). Omit it for signed-only deployments.
 The workflow adds `azureAdTenantId` from `AZURE_TENANT_ID`, and a **placeholder** for the
 `@secure()` `telemetrySecret` parameter — its real value lives only in Key Vault, and `what-if`
 cannot read the deployed secret to compare against in any case. The resulting difference on the

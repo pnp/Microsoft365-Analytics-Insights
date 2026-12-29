@@ -920,6 +920,13 @@ namespace App.ControlPanel.Engine.Prerequisites
                 + "The installer leaves Application Insights and Log Analytics public even in private-only mode. If policy requires them private, have the monitoring/network owner design and configure Azure Monitor Private Link Scope separately.",
                 "https://learn.microsoft.com/azure/azure-monitor/fundamentals/azure-monitor-network-access");
 
+            if (config.AllowTelemetry)
+                b.Check("usage-reporting", new[] { PrerequisiteOwner.NetworkOwner }, "Optional anonymous usage reporting", "Network / service owner",
+                    "Office 365 importer -> configured StatsApiUrl / TCP 443",
+                    "The importer signs anonymous reports with its own key, protected by the existing runtime credential in AnalyticsState. No extra Entra consent or role is needed.",
+                    "Allow outbound HTTPS and preserve the TelemetrySigning partition across redeployments, or disable anonymous usage reporting in Review & deploy and redeploy. Losing the key starts a new anonymous ID. A failed upload does not stop imports.",
+                    ProjectReference);
+
             var apiHosts = new List<string> { "login.microsoftonline.com (token acquisition)" };
             if (b.Items.Any(r => r.Category == PrerequisiteCategory.ApplicationPermissions && r.Identity == Graph)
                 || settings.GraphTeams || settings.CopilotCostManagement)

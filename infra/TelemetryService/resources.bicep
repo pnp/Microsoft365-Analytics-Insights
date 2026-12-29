@@ -27,8 +27,10 @@ param historyDataUsageThresholdGiB int = 0
 ])
 param historyPartitionStatisticsMode string = 'Off'
 
+param telemetryRolloutUtc string = ''
+
 @secure()
-param telemetrySecret string
+param telemetrySecret string = ''
 
 param tags object
 
@@ -165,7 +167,7 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
   }
 }
 
-resource telemetrySigningSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+resource telemetrySigningSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (!empty(telemetryRolloutUtc)) {
   parent: keyVault
   name: telemetrySecretName
   properties: {
@@ -591,7 +593,6 @@ resource webAppSettings 'Microsoft.Web/sites/config@2024-04-01' = {
     // On its own this gives MISE v1, which does not satisfy the MISE compliance KPI (it requires
     // v2). v2 additionally needs WEBSITE_LOAD_FIRST_PARTY_AUTH, added below.
     WEBSITE_AAD_ENABLE_MISE: 'true'
-    TelemetrySecret: '@Microsoft.KeyVault(VaultName=${keyVault.name};SecretName=${telemetrySecretName})'
     CosmosDb__AccountEndpoint: cosmosAccount.properties.documentEndpoint
     CosmosDb__DatabaseName: cosmosDatabaseName
     CosmosDb__ContainerNameCurrent: currentContainerName
@@ -608,6 +609,9 @@ resource webAppSettings 'Microsoft.Web/sites/config@2024-04-01' = {
     // Web.Server/Program.cs). Deliberately no ApplicationInsightsAgent_EXTENSION_VERSION:
     // on Windows that codeless agent would attach as well and instrument the app twice.
     APPLICATIONINSIGHTS_CONNECTION_STRING: appInsights.properties.ConnectionString
+  }, empty(telemetryRolloutUtc) ? {} : {
+    TelemetryRolloutUtc: telemetryRolloutUtc
+    TelemetrySecret: '@Microsoft.KeyVault(VaultName=${keyVault.name};SecretName=${telemetrySecretName})'
   }, loadFirstPartyAuth ? {
     // Makes App Service Authentication load its first-party modules, which validate tokens with
     // MISE v2. App Service rejects this setting unless it has enabled the subscription for

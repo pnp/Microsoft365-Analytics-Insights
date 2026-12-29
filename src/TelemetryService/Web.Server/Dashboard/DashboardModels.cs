@@ -206,6 +206,7 @@ namespace Web.Dashboard
     public class ClientSummary
     {
         public string AnonClientId { get; set; } = string.Empty;
+        public int UploadProtocolVersion { get; set; }
         public System.DateTime? Generated { get; set; }
         public string? BuildVersionLabel { get; set; }
         public string? ConfiguredImportsEnabledDescription { get; set; }

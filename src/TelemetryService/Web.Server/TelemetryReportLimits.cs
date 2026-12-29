@@ -10,8 +10,10 @@ internal static class TelemetryReportLimits
 
     public static bool Accepts(AnonUsageStatsModel report)
     {
-        // Current importers write a GUID in N format. Legacy importers wrote a SHA-256 hex string.
-        return report.AnonClientId is { Length: 32 or 64 } id && id.All(char.IsAsciiHexDigit)
+        // Never allow a legacy upload to address a signed client's current record or history.
+        return (report.UploadProtocolVersion == SignedTelemetry.Version
+                ? report.AnonClientId is { Length: 67 } signed && signed.StartsWith("v2-", StringComparison.Ordinal)
+                : report.AnonClientId is { Length: 32 or 64 } id && id.All(char.IsAsciiHexDigit))
             && (report.TableStats is null
                 || (report.TableStats.Count <= MaxTables && report.TableStats.All(IsValidTable)));
     }

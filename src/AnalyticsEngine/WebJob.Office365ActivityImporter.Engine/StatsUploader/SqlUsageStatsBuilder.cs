@@ -22,17 +22,12 @@ namespace WebJob.Office365ActivityImporter.Engine.StatsUploader
         private readonly AnalyticsEntitiesContext _db;
         private readonly IAnonAdoptionStatsProvider _adoptionStatsProvider;
 
-        public SqlUsageStatsBuilder(AnalyticsEntitiesContext db, ILogger logger, Guid tenantId)
-            : this(db, logger, tenantId, null)
-        {
-        }
-
         /// <param name="adoptionStatsProvider">
         /// Optional. Null keeps the payload to the deployment stats it has always carried.
         /// </param>
         public SqlUsageStatsBuilder(
-            AnalyticsEntitiesContext db, ILogger logger, Guid tenantId, IAnonAdoptionStatsProvider adoptionStatsProvider)
-            : base(logger, tenantId)
+            AnalyticsEntitiesContext db, ILogger logger, IAnonAdoptionStatsProvider adoptionStatsProvider = null)
+            : base(logger)
         {
             _db = db;
             _adoptionStatsProvider = adoptionStatsProvider;
@@ -63,14 +58,13 @@ namespace WebJob.Office365ActivityImporter.Engine.StatsUploader
         /// </summary>
         public override async Task<AnonUsageStatsModel> LoadUsageStatsModel(BaseSolutionInstallConfig lastSettings)
         {
-            // The previous report is the install's own memory: it carries the anonymous client id
-            // forward (so this install stays one client across reports), and the last adoption block
-            // (so the daily payload still describes adoption on the six days a week the analysis does
-            // not run).
+            // Only reuse adoption aggregates. The uploader assigns the ID and timestamp at signing,
+            // never from SQL, even when the previous report came from an older importer.
             var previous = await LoadPreviousReport();
-
-            var stats = AnonUsageStatsModelLoader.Load(_tenantId, lastSettings, previous?.AnonClientId);
-            LogClientIdentity(stats, previous);
+            var stats = new AnonUsageStatsModel
+            {
+                ConfiguredImportsEnabledDescription = lastSettings?.SolutionConfig?.ImportTaskSettings?.ToSettingsString()
+            };
 
             stats.TableStats = await GetStatsFromSql();
             stats.DataPointsFromAITotal = await _db.TeamChannelStats.Where(s => s.SentimentScore.HasValue).CountAsync();
@@ -108,38 +102,6 @@ namespace WebJob.Office365ActivityImporter.Engine.StatsUploader
             return cached;
         }
 
-        /// <summary>
-        /// Logs the anonymous client id so an operator can find it in their own Application Insights.
-        /// </summary>
-        /// <remarks>
-        /// This is the only way a customer who WANTS to be identified can tell us which anonymous
-        /// record is theirs - the id is random by design and we have no way to work it out. See
-        /// <see cref="AnonUsageStatsModelLoader.ResolveAnonClientId"/>.
-        /// </remarks>
-        private void LogClientIdentity(AnonUsageStatsModel stats, AnonUsageStatsModel previous)
-        {
-            if (_logger == null) return;
-
-            var previousId = previous?.AnonClientId;
-            var rotated = !string.IsNullOrEmpty(previousId)
-                          && !string.Equals(previousId, stats.AnonClientId, StringComparison.OrdinalIgnoreCase);
-
-            if (rotated)
-            {
-                // Worth calling out: from the service's point of view this install becomes a brand new
-                // client, which would otherwise look like a fault rather than a deliberate one-off.
-                _logger.LogInformation(
-                    $"{UsageStatsManager.LOG_PREFIX}this install's anonymous telemetry id has been replaced with a new "
-                    + "random one, because the previous id was derived from the tenant id and could be traced back to "
-                    + "this tenant. Reporting history before now belongs to the old id.");
-            }
-
-            _logger.LogInformation(
-                $"{UsageStatsManager.LOG_PREFIX}anonymous telemetry client id for this install is "
-                + $"'{stats.AnonClientId}'. It is random and contains nothing about this tenant. Quote it to the "
-                + "project team if you would like your reports associated with your organisation.");
-        }
-
         /// <summary>The most recent report this install stored, or null if it has never uploaded one.</summary>
         private async Task<AnonUsageStatsModel> LoadPreviousReport()
         {
@@ -154,13 +116,9 @@ namespace WebJob.Office365ActivityImporter.Engine.StatsUploader
 
                 return JsonConvert.DeserializeObject<AnonUsageStatsModel>(latest[0].Report);
             }
-            catch (JsonException ex)
+            catch (JsonException)
             {
-                // An unreadable stored report must not stop a new one being built. The consequence is
-                // a new client id, which is the same outcome as a first-ever report.
-                _logger?.LogWarning(
-                    $"{UsageStatsManager.LOG_PREFIX}could not read the last stored telemetry report ({ex.Message}); "
-                    + "continuing with a new anonymous client id.");
+                _logger?.LogWarning($"{UsageStatsManager.LOG_PREFIX}could not read the last stored telemetry report; continuing without cached adoption metrics.");
                 return null;
             }
         }

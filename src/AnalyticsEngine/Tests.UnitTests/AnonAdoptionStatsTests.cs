@@ -368,46 +368,6 @@ namespace Tests.UnitTests
 
         #endregion
 
-        #region Client id rotation
-
-        [TestMethod]
-        public void ClientId_LegacyTenantHashIsRetiredOnce()
-        {
-            var tenantId = Guid.NewGuid();
-            var legacy = AnonUsageStatsModelLoader.LegacyAnonClientId(tenantId);
-
-            var replacement = AnonUsageStatsModelLoader.ResolveAnonClientId(tenantId, legacy);
-
-            Assert.AreNotEqual(legacy, replacement);
-            Assert.AreNotEqual(
-                AnonUsageStatsModelLoader.LegacyAnonClientId(tenantId), replacement,
-                "The replacement must not be derivable from the tenant id - that is the whole point.");
-        }
-
-        [TestMethod]
-        public void ClientId_AnIdWeAlreadyMintedIsKept()
-        {
-            var tenantId = Guid.NewGuid();
-            var existing = Guid.NewGuid().ToString("N");
-
-            Assert.AreEqual(existing, AnonUsageStatsModelLoader.ResolveAnonClientId(tenantId, existing));
-        }
-
-        [TestMethod]
-        public void ClientId_NoPreviousReportMintsAFreshId()
-        {
-            var tenantId = Guid.NewGuid();
-
-            var first = AnonUsageStatsModelLoader.ResolveAnonClientId(tenantId, null);
-            var second = AnonUsageStatsModelLoader.ResolveAnonClientId(tenantId, string.Empty);
-
-            Assert.IsFalse(string.IsNullOrWhiteSpace(first));
-            Assert.AreNotEqual(first, second, "Each mint is random, not derived from the tenant.");
-            Assert.AreNotEqual(AnonUsageStatsModelLoader.LegacyAnonClientId(tenantId), first);
-        }
-
-        #endregion
-
         #region Server-side merge
 
         [TestMethod]

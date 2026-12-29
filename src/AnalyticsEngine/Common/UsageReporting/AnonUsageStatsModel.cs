@@ -22,6 +22,9 @@ namespace UsageReporting
 
         public string AnonClientId { get; set; } = null;
 
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public int? UploadProtocolVersion { get; set; }
+
         public override string id { set => AnonClientId = value; get => AnonClientId; } // For Cosmos PK
 
         /// <summary>
@@ -106,6 +109,7 @@ namespace UsageReporting
                 }
 
                 Generated = updateFromClientWithNewId.Generated;
+                UploadProtocolVersion = updateFromClientWithNewId.UploadProtocolVersion;
             }
 
             return this;
@@ -176,6 +180,7 @@ namespace UsageReporting
         }
 
         public AnonUsageStatsModel StatsModel { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public string Secret { get; set; }
     }
 }
