@@ -535,7 +535,8 @@ namespace Web.AnalyticsWeb.Controllers
         /// is filtered on <c>interaction_type_id</c> directly instead of being hash-joined to the type table row by row.
         /// </para>
         /// <para>
-        /// MEASURED on LocalDB 2019 against 10,000,000 synthetic interactions over 400 days (200,000 users, half of them
+        /// Before the IndexCopilotPromptSentiment migration (#957), measured on LocalDB 2019 against
+        /// 10,000,000 synthetic interactions over 400 days (200,000 users, half of them
         /// prompts, 2.4 GB), medians of seven runs after a discarded one, the three queries alternating run by run, table in
         /// memory. "Before" is the query this replaced, which read only the scored prompts; "joined" is this query's first
         /// form, which picked the prompts by joining the type table:
@@ -547,13 +548,13 @@ namespace Web.AnalyticsWeb.Controllers
         ///   6 months (none: scoring off)       244,761 / 244,763 / 244,763              469 / 1,468 / 1,031
         ///   6 months (all)                     244,761 / 244,763 / 244,763            1,219 / 1,687 / 1,219
         ///
-        /// All three are the same clustered scan with a residual filter: no index covers the score, and at these windows a
+        /// All three used the same clustered scan with a residual filter: no index covered the score, and at these windows a
         /// key lookup per row would cost more than the scan. The reads are the same; the two extra pages are the type
         /// lookup. Dropping the join saved 12-30% of the CPU. What is left over "before" (none when every prompt is scored,
         /// +6% to +34% at 60%, +120% when nothing is) is sorting the unscored prompts into their weeks, which is what
         /// counting them costs. Elapsed time followed CPU in memory; with the table read from disk (a busier run) it was
-        /// the scan, about 10 s for all three alike. The scan of the whole table, whatever the window, is older than this
-        /// query (#957).
+        /// the scan, about 10 s for all three alike. See IndexCopilotPromptSentiment for measurements with
+        /// the covering index, including scoped reports.
         /// </para>
         /// </remarks>
         internal static string BuildCopilotSentimentQuery()
