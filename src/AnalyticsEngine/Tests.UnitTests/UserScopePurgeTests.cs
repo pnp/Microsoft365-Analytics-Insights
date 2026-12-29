@@ -492,8 +492,8 @@ INSERT INTO dbo.outlook_user_activity_log (user_id, [date], email_send_count, em
 INSERT INTO dbo.copilot_prompt_taxonomies (version, categories_json) VALUES (N'{seed.Token}', N'[]');
 INSERT INTO dbo.copilot_prompt_classifications (interaction_id, category_id, taxonomy_version, human_mode)
 SELECT id, N'synthetic', N'{seed.Token}', N'directing' FROM dbo.copilot_interactions WHERE user_id IN ({seed.Pilot}, {seed.Outsider});
-INSERT INTO conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body)
-SELECT id, created_utc, 1, 1, 0, 0x FROM dbo.copilot_interactions WHERE user_id IN ({seed.Pilot}, {seed.Outsider});");
+INSERT INTO conversation_content.interaction_bodies (interaction_id, created_utc, kind, content_format, char_count, body, search_filter_v1)
+SELECT id, created_utc, 1, 1, 0, 0x, CONVERT(binary(256), 0) FROM dbo.copilot_interactions WHERE user_id IN ({seed.Pilot}, {seed.Outsider});");
                 Assert.AreEqual(2, await CountAsync("SELECT COUNT(*) FROM dbo.copilot_interactions WHERE id >= @id", ("@id", wideId)));
                 var jobId = await StartJobWithCandidatesAsync(seed.Outsider);
 

@@ -27,6 +27,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHistory;
 using MigrationConfiguration = Common.Entities.Migrations.Configuration;
+using FilterConversationSearch = Common.Entities.Migrations.FilterConversationSearch;
 using WidenCopilotInteractionIds = Common.Entities.Migrations.WidenCopilotInteractionIds;
 
 namespace Tests.UnitTests
@@ -133,7 +134,7 @@ IF NEXT VALUE FOR dbo.synthetic_changes % 19 = 0 THROW 59999, N'synthetic interr
                 Assert.AreEqual(0, RunManualScript(db).Count, "Running it again is harmless...");
                 Assert.AreEqual(1, Stamps(db), "...and records nothing twice.");
                 AssertWidened(db, before, data);
-                CollectionAssert.AreEqual(new[] { SentimentIndexId }, Migrator(db).GetPendingMigrations().ToArray(),
+                CollectionAssert.AreEqual(new[] { SentimentIndexId, FilterConversationSearch.MigrationId }, Migrator(db).GetPendingMigrations().ToArray(),
                     "Only migrations after the manual widening script should remain.");
             }
         }
@@ -1068,15 +1069,24 @@ GRANT EXECUTE ON conversation_content.read_thread TO contoso_readers;");
             var changed = new Regex(@"^(column .*\binteraction_id|column .*\bcursor_(in|out)_interaction_id|column dbo\.copilot_interactions\.id|column dbo\.copilot_interaction_keywords\.id|type .*\binteraction_id)=int ");
             var expected = before.Select(d => changed.Replace(d, "$1=bigint ")).ToList();
             var after = Definitions(db);
-            // Only upgrades that continue past the widening script build the sentiment index.
+            // Installer runs also apply later migrations. The manual widening script alone does not.
             if ((int)db.Scalar($"SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'{SentimentIndexId}'") == 1)
-            {
                 expected.Add("index dbo.copilot_interactions.IX_copilot_interactions_sentiment NONCLUSTERED unique=0 pk=0 fill=0 where= compression=NONE interaction_type_id:100 user_id:200 created_utc:300 sentiment_score:001");
-                expected.Sort(StringComparer.Ordinal);
+            if ((int)db.Scalar($"SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'{FilterConversationSearch.MigrationId}'") == 1)
+            {
+                expected.AddRange(new[]
+                {
+                    "column conversation_content.interaction_bodies.search_filter_v1=varbinary null=1 identity=0",
+                    "type search_filter_list.interaction_id=bigint null=0 key=1 unique=1",
+                    "type search_filter_list.bits=binary null=0 key= unique=1",
+                    "grant TYPE search_filter_list. GRANT EXECUTE conversation_content_service",
+                    "grant TYPE search_filter_list. GRANT REFERENCES conversation_content_service"
+                });
             }
+            expected.Sort(StringComparer.Ordinal);
             CollectionAssert.AreEqual(expected, after, "Only the type of the IDs changes. Missing: " + string.Join("; ", expected.Except(after))
                 + ". Added: " + string.Join("; ", after.Except(expected)));
-            Assert.AreEqual(11, Definitions(db).Count(d => d.Contains("=bigint ") && d.Contains("interaction")
+            Assert.AreEqual(11, after.Count(d => !d.StartsWith("type search_filter_list.") && d.Contains("=bigint ") && d.Contains("interaction")
                 && Regex.IsMatch(d, @"(interaction_id|copilot_interactions\.id|copilot_interaction_keywords\.id)=")), "Eight columns and three table types.");
             CollectionAssert.AreEqual(data, Data(db), "No row is added, lost or renumbered.");
             Assert.AreEqual(SeededIdentity, Convert.ToInt64(db.Scalar("SELECT IDENT_CURRENT(N'dbo.copilot_interactions')")), "The next ID carries on from where it was.");

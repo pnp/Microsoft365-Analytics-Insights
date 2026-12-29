@@ -190,6 +190,9 @@ FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'budget-next', N'b
                     errors = RunLikeSqlcmd(connection, visibleScript);
                     Assert.IsTrue(errors.Count > 0);
                     StringAssert.Contains(errors[0], TeamsReplayPredecessorId);
+                    errors = RunLikeSqlcmd(connection, KeywordScript(FilterConversationSearch.MigrationId));
+                    Assert.IsTrue(errors.Count > 0);
+                    StringAssert.Contains(errors[0], SentimentIndexId);
                     Assert.AreEqual(42, Scalar(connection, "SELECT 42;"), "The missing-predecessor guard must leave the session usable.");
                 }
                 Assert.AreEqual(previous, db.Scalar(procedure));
@@ -203,7 +206,8 @@ FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'budget-next', N'b
                 Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
 JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{KeywordPagingPredecessorId}' AND p.ContextKey = n.ContextKey
 WHERE n.MigrationId = N'{KeywordPagingId}' AND n.Model = p.Model;"));
-                CollectionAssert.AreEqual(new[] { CandidatePagingId, TeamsReplayPredecessorId, VisibleKeywordId, RepairCheckpointId, WideInteractionIdsId, SentimentIndexId },
+                CollectionAssert.AreEqual(new[] { CandidatePagingId, TeamsReplayPredecessorId, VisibleKeywordId, RepairCheckpointId,
+                    WideInteractionIdsId, SentimentIndexId, FilterConversationSearch.MigrationId },
                     migrator.GetPendingMigrations().ToArray());
 
                 string Definition() => ((string)db.Scalar(procedure)).Replace("\r\n", "\n").Trim();
@@ -233,8 +237,15 @@ WHERE n.MigrationId = N'{VisibleKeywordId}' AND n.Model = p.Model;"));
                 var wide = Definition();
                 Assert.AreEqual(visible, wide.Replace("interaction_id bigint", "interaction_id int").Replace("@cursor_id bigint", "@cursor_id int"), "Widening the ID changes only its type.");
                 db.ExecuteScript(KeywordScript(SentimentIndexId), quotedIdentifierOn: false);
+                db.ExecuteScript(KeywordScript(FilterConversationSearch.MigrationId), quotedIdentifierOn: false);
+                Assert.AreNotEqual(wide, Definition());
+                Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
+JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{SentimentIndexId}' AND p.ContextKey = n.ContextKey
+WHERE n.MigrationId = N'{FilterConversationSearch.MigrationId}' AND n.Model = p.Model;"));
                 Assert.AreEqual(0, Count(db, compiledAsSqlcmdDefaults));
                 modified = db.Scalar(modifiedDate);
+                db.ExecuteScript(KeywordScript(FilterConversationSearch.MigrationId), quotedIdentifierOn: false);
+                Assert.AreEqual(modified, db.Scalar(modifiedDate));
                 db.ExecuteScript(KeywordScript(ThreadPageMigrationId), quotedIdentifierOn: false);
                 Assert.AreEqual(modified, db.Scalar(modifiedDate), "An earlier script run again must not put back its older version of the procedure.");
                 Assert.IsFalse(migrator.GetPendingMigrations().Any(), "EF must accept all manual migration stamps.");

@@ -130,6 +130,9 @@ namespace Common.Entities.ConversationContent
         /// <summary><see cref="ConversationContentCodec.Compress"/> of the original.</summary>
         public byte[] Body { get; set; }
 
+        /// <summary>Optional negative filter built from the same original as <see cref="Body"/>.</summary>
+        public byte[] SearchFilter { get; set; }
+
         /// <summary>When Graph says the message was created, to 100 ns. Sent with the body: the procedure compares it, not
         /// the rounded <c>dbo.copilot_interactions.created_utc</c>, with the capture epoch, so it decides as the importer did.
         /// Also used to record a capture gap if the batch fails.</summary>
@@ -578,7 +581,7 @@ namespace Common.Entities.ConversationContent
             foreach (var body in bodies)
             {
                 if (!seen.Add(body.InteractionId)) continue;
-                var size = body.Body?.Length ?? 0;
+                var size = (long)(body.Body?.Length ?? 0) + (body.SearchFilter?.Length ?? 0);
                 if (batch.Count > 0 && (batch.Count >= BodyBatchRows || bytes + size > BodyBatchBytes))
                 {
                     yield return batch;
@@ -602,13 +605,29 @@ namespace Common.Entities.ConversationContent
             table.Columns.Add("content_format", typeof(byte));
             table.Columns.Add("char_count", typeof(int));
             table.Columns.Add("body", typeof(byte[]));
+            var filters = new DataTable();
+            filters.Columns.Add("interaction_id", typeof(long));
+            filters.Columns.Add("bits", typeof(byte[]));
             foreach (var body in batch)
+            {
                 table.Rows.Add(body.InteractionId, body.CreatedUtc, (byte)body.Format, body.CharCount, body.Body ?? new byte[0]);
+                if (body.SearchFilter?.Length == ConversationSearchFilter.Bytes)
+                    filters.Rows.Add(body.InteractionId, body.SearchFilter);
+            }
             using (var connection = await OpenAsync(connectionString, cancellationToken))
             using (var command = Procedure(connection, "conversation_content.capture_interaction_bodies", 300))
             {
                 command.Parameters.Add(new SqlParameter("@bodies", SqlDbType.Structured)
                 { TypeName = "conversation_content.interaction_body_list", Value = table });
+                // An older database still accepts the original batch. Never retry a failed capture as a schema probe.
+                if (filters.Rows.Count > 0)
+                {
+                    using (var probe = new SqlCommand(@"SELECT 1 FROM sys.parameters
+WHERE object_id = OBJECT_ID(N'conversation_content.capture_interaction_bodies') AND name = N'@filters_v1';", connection))
+                        if (await probe.ExecuteScalarAsync(cancellationToken) != null)
+                            command.Parameters.Add(new SqlParameter("@filters_v1", SqlDbType.Structured)
+                            { TypeName = "conversation_content.search_filter_list", Value = filters });
+                }
                 var output = Output(command, "@captured", SqlDbType.Int);
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 return output.Value is int n ? n : 0;

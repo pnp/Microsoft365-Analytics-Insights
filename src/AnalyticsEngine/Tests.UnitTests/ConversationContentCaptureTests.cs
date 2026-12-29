@@ -514,6 +514,10 @@ namespace Tests.UnitTests
 
             CollectionAssert.AreEqual(new[] { 3, 3, 3, 1 }, batches.Select(b => b.Count).ToArray(),
                 "Three 600 KB bodies fit in 2 MB and a fourth does not; an 8 MB cap would have sent all ten in one call.");
+            var almostFull = Body(1, ConversationContentStore.BodyBatchBytes - 1);
+            almostFull.SearchFilter = ConversationSearchFilter.Create(ConversationContentFormat.Text, "Contoso");
+            Assert.AreEqual(2, ConversationContentStore.BodyBatches(new[] { almostFull, Body(2, 1) }).Count(),
+                "The sensitive search data travels in the same call and counts towards its limit.");
         }
 
         [TestMethod]
@@ -579,6 +583,8 @@ namespace Tests.UnitTests
             var responseRow = byId[entities[stats.Single(s => s.GraphInteractionId == "response")].ID];
             Assert.AreEqual(ConversationContentFormat.Envelope, responseRow.Format);
             Assert.AreEqual("Contoso synthetic answer", ConversationContentRendering.ToPlainText(responseRow.Format, ConversationContentCodec.Decompress(responseRow.Body)));
+            CollectionAssert.AreEqual(ConversationSearchFilter.Create(ConversationContentFormat.Text, "Contoso synthetic answer"),
+                responseRow.SearchFilter, "Capture must filter the rendered answer, not its stored envelope.");
             Assert.AreEqual(2, capture.Counters.BodiesCaptured);
             Assert.AreEqual(0, sink.Gaps.Count);
         }

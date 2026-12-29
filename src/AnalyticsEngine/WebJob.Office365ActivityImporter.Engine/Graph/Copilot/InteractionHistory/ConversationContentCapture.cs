@@ -293,11 +293,12 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     Format = original.Format,
                     CharCount = original.Text.Length,
                     Compressed = compressed,
+                    SearchFilter = keepBody ? ConversationSearchFilter.Create(original.Format, original.Text) : null,
                     KeepBody = keepBody,
                     Summarise = summarise
                 };
                 _pending[s] = pending;
-                Interlocked.Add(ref _chunkBytes, compressed.Length);
+                Interlocked.Add(ref _chunkBytes, compressed.Length + (pending.SearchFilter?.Length ?? 0));
             }
         }
 
@@ -542,6 +543,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
                     Format = i.Pending.Format,
                     CharCount = i.Pending.CharCount,
                     Body = i.Pending.Compressed,
+                    SearchFilter = i.Pending.SearchFilter,
                     CreatedUtc = i.Pending.CreatedUtc
                 })
                 .ToList();
@@ -827,6 +829,7 @@ namespace WebJob.Office365ActivityImporter.Engine.Graph.Copilot.InteractionHisto
             public ConversationContentFormat Format;
             public int CharCount;
             public byte[] Compressed;
+            public byte[] SearchFilter;
             public bool KeepBody;
             public bool Summarise;
         }
