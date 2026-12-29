@@ -173,6 +173,13 @@
       <DependentUpon>202612281700001_IndexCopilotPromptSentiment.cs</DependentUpon>
     </EmbeddedResource>
     <None Include="Migrations\202612281700001_IndexCopilotPromptSentiment.manual.sql" />
+    <Compile Update="Migrations\202612282000001_FilterConversationSearch.Designer.cs">
+      <DependentUpon>202612282000001_FilterConversationSearch.cs</DependentUpon>
+    </Compile>
+    <EmbeddedResource Include="Migrations\202612282000001_FilterConversationSearch.resx">
+      <DependentUpon>202612282000001_FilterConversationSearch.cs</DependentUpon>
+    </EmbeddedResource>
+    <None Include="Migrations\202612282000001_FilterConversationSearch.manual.sql" />
     <Compile Update="Migrations\202612161230001_SimplifyConversationReads.Designer.cs">
       <DependentUpon>202612161230001_SimplifyConversationReads.cs</DependentUpon>
     </Compile>

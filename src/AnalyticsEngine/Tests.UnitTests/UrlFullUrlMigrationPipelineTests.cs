@@ -137,7 +137,8 @@ namespace Tests.UnitTests
         // CheckpointCopilotTurnRepair adds an unmapped repair checkpoint table and reuses that snapshot.
         // WidenCopilotInteractionIds makes the Copilot interaction ID a bigint, with a new EF snapshot.
         // IndexCopilotPromptSentiment adds only a physical index and reuses that snapshot.
-        private const string LatestId = "202612281700001_IndexCopilotPromptSentiment";
+        // FilterConversationSearch adds a nullable column outside the model, reusing the snapshot.
+        private const string LatestId = "202612282000001_FilterConversationSearch";
         private const string IndexName = "IX_urls_full_url";
 
         // "Καλημέρα κόσμε" - the classic Greek charset sample (synthetic; no customer data).

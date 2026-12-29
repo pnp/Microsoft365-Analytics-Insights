@@ -522,6 +522,7 @@ namespace Tests.UnitTests.InstallTests
             CollectionAssert.Contains(approval.Owners.ToArray(), PrerequisiteOwner.PrivacyOwner);
             CollectionAssert.Contains(approval.Workloads.ToArray(), "Copilot AI interaction history");
             StringAssert.Contains(approval.Purpose, "conversation reads do not create access-audit records");
+            StringAssert.Contains(approval.AdminAction, "256 bytes of sensitive search data");
             StringAssert.Contains(approval.Purpose, "any retained period");
             StringAssert.Contains(approval.AdminAction, "db_securityadmin");
 
@@ -840,6 +841,8 @@ namespace Tests.UnitTests.InstallTests
                 StringAssert.Contains(upgrade.AdminAction, "202612221200001_WidenCopilotInteractionIds does rebuild them: plan a maintenance window");
                 StringAssert.Contains(upgrade.AdminAction, "After 202612221200001_WidenCopilotInteractionIds.manual.sql run 202612281700001_IndexCopilotPromptSentiment.manual.sql");
                 StringAssert.Contains(upgrade.AdminAction, "37 MiB per million interactions");
+                StringAssert.Contains(upgrade.AdminAction, "After 202612281700001_IndexCopilotPromptSentiment.manual.sql run 202612282000001_FilterConversationSearch.manual.sql");
+                StringAssert.Contains(upgrade.AdminAction, "EXECUTE and REFERENCES on the search_filter_list table type only to conversation_content_service");
                 StringAssert.Contains(upgrade.AdminAction, "have a DBA run the matching manual script as dbo");
                 StringAssert.Contains(upgrade.AdminAction, "Keep the conversation_content schema DENY");
                 StringAssert.Contains(service.Purpose, "even with both capture switches off, so content kept earlier still expires",
