@@ -1091,7 +1091,8 @@ namespace App.ControlPanel.Engine.Prerequisites
                 + (entra ? "On a Microsoft Entra deployment, a schema-only upgrade also leaves the App Service identity out of conversation_content_service: see that row."
                     : "With the legacy SQL login, the App Service connects as the database's dbo, which the procedures accept, so no role change is needed; if you replaced that connection with a less privileged login, add its database user to conversation_content_service.")
                 + " The 64-bit interaction ID upgrade checks that the deployment account can run the protected column and foreign key changes as dbo. If it cannot, have a DBA run the matching manual script as dbo. Keep the conversation_content schema DENY and any upgrade write guards in place."
-                + " Never grant CONTROL or db_owner to the App Service identity for this.",
+                + " Never grant CONTROL or db_owner to the App Service identity for this."
+                + " After 202612221200001_WidenCopilotInteractionIds.manual.sql run 202612281700001_IndexCopilotPromptSentiment.manual.sql. Allow space for the new index (about 37 MiB per million interactions), sorting and transaction log. Keep the importer stopped during the build: it runs offline unless the online attempt succeeds on Enterprise, Azure SQL Database or Managed Instance.",
                 "https://learn.microsoft.com/sql/t-sql/statements/grant-database-permissions-transact-sql",
                 "DBA, or the deployment owner whose identity applies it. A deployment applies it with the database owner access described in the \"Database owner for schema/configuration tasks\" row; the installer grants CONTROL to no one.",
                 owners: new[] { PrerequisiteOwner.DatabaseOwner }, stage: PrerequisiteStage.DuringDeployment);

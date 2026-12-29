@@ -42,6 +42,7 @@ namespace Tests.UnitTests
     public class WidenCopilotInteractionIdsTests
     {
         private const string MigrationId = "202612221200001_WidenCopilotInteractionIds";
+        private const string SentimentIndexId = "202612281700001_IndexCopilotPromptSentiment";
         private const string PredecessorId = "202612190940001_CheckpointCopilotTurnRepair";
         private const string SeveralBehindId = "202612190910001_AddTeamsChannelReplayProtection";
 
@@ -132,7 +133,8 @@ IF NEXT VALUE FOR dbo.synthetic_changes % 19 = 0 THROW 59999, N'synthetic interr
                 Assert.AreEqual(0, RunManualScript(db).Count, "Running it again is harmless...");
                 Assert.AreEqual(1, Stamps(db), "...and records nothing twice.");
                 AssertWidened(db, before, data);
-                Assert.AreEqual(0, Migrator(db).GetPendingMigrations().Count(), "The installer has nothing left to do after a manual run.");
+                CollectionAssert.AreEqual(new[] { SentimentIndexId }, Migrator(db).GetPendingMigrations().ToArray(),
+                    "Only migrations after the manual widening script should remain.");
             }
         }
 
@@ -1066,6 +1068,12 @@ GRANT EXECUTE ON conversation_content.read_thread TO contoso_readers;");
             var changed = new Regex(@"^(column .*\binteraction_id|column .*\bcursor_(in|out)_interaction_id|column dbo\.copilot_interactions\.id|column dbo\.copilot_interaction_keywords\.id|type .*\binteraction_id)=int ");
             var expected = before.Select(d => changed.Replace(d, "$1=bigint ")).ToList();
             var after = Definitions(db);
+            // Only upgrades that continue past the widening script build the sentiment index.
+            if ((int)db.Scalar($"SELECT COUNT(*) FROM dbo.__MigrationHistory WHERE MigrationId = N'{SentimentIndexId}'") == 1)
+            {
+                expected.Add("index dbo.copilot_interactions.IX_copilot_interactions_sentiment NONCLUSTERED unique=0 pk=0 fill=0 where= compression=NONE interaction_type_id:100 user_id:200 created_utc:300 sentiment_score:001");
+                expected.Sort(StringComparer.Ordinal);
+            }
             CollectionAssert.AreEqual(expected, after, "Only the type of the IDs changes. Missing: " + string.Join("; ", expected.Except(after))
                 + ". Added: " + string.Join("; ", after.Except(expected)));
             Assert.AreEqual(11, Definitions(db).Count(d => d.Contains("=bigint ") && d.Contains("interaction")

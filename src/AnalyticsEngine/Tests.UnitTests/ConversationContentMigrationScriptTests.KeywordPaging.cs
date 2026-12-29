@@ -21,6 +21,7 @@ namespace Tests.UnitTests
         private const string CandidatePagingId = "202612182125001_PreserveConversationKeywordCandidates";
         private const string RepairCheckpointId = "202612190940001_CheckpointCopilotTurnRepair";
         private const string WideInteractionIdsId = "202612221200001_WidenCopilotInteractionIds";
+        private const string SentimentIndexId = "202612281700001_IndexCopilotPromptSentiment";
 
         private static string KeywordScript(string id) =>
             File.ReadAllText(Path.Combine(Path.GetDirectoryName(FindThreadsScriptPath()), id + ".manual.sql"));
@@ -202,7 +203,7 @@ FROM dbo.copilot_interactions WHERE graph_interaction_id IN (N'budget-next', N'b
                 Assert.AreEqual(1, Count(db, $@"SELECT COUNT(*) FROM dbo.__MigrationHistory n
 JOIN dbo.__MigrationHistory p ON p.MigrationId = N'{KeywordPagingPredecessorId}' AND p.ContextKey = n.ContextKey
 WHERE n.MigrationId = N'{KeywordPagingId}' AND n.Model = p.Model;"));
-                CollectionAssert.AreEqual(new[] { CandidatePagingId, TeamsReplayPredecessorId, VisibleKeywordId, RepairCheckpointId, WideInteractionIdsId },
+                CollectionAssert.AreEqual(new[] { CandidatePagingId, TeamsReplayPredecessorId, VisibleKeywordId, RepairCheckpointId, WideInteractionIdsId, SentimentIndexId },
                     migrator.GetPendingMigrations().ToArray());
 
                 string Definition() => ((string)db.Scalar(procedure)).Replace("\r\n", "\n").Trim();
@@ -231,6 +232,7 @@ WHERE n.MigrationId = N'{VisibleKeywordId}' AND n.Model = p.Model;"));
                 db.ExecuteScript(KeywordScript(WideInteractionIdsId), quotedIdentifierOn: false);
                 var wide = Definition();
                 Assert.AreEqual(visible, wide.Replace("interaction_id bigint", "interaction_id int").Replace("@cursor_id bigint", "@cursor_id int"), "Widening the ID changes only its type.");
+                db.ExecuteScript(KeywordScript(SentimentIndexId), quotedIdentifierOn: false);
                 Assert.AreEqual(0, Count(db, compiledAsSqlcmdDefaults));
                 modified = db.Scalar(modifiedDate);
                 db.ExecuteScript(KeywordScript(ThreadPageMigrationId), quotedIdentifierOn: false);

@@ -822,8 +822,9 @@ namespace Tests.UnitTests.InstallTests
                 StringAssert.Contains(upgrade.AdminAction, "Pause portal reads and the Office 365 importer WebJob");
                 StringAssert.Contains(upgrade.AdminAction,
                     "202612190940001_CheckpointCopilotTurnRepair.manual.sql before 202612221200001_WidenCopilotInteractionIds.manual.sql");
-                StringAssert.Contains(upgrade.AdminAction, "202612221200001_WidenCopilotInteractionIds does rebuild them: plan a maintenance window",
-                    "It is the one script in the chain that takes longer the more interactions there are.");
+                StringAssert.Contains(upgrade.AdminAction, "202612221200001_WidenCopilotInteractionIds does rebuild them: plan a maintenance window");
+                StringAssert.Contains(upgrade.AdminAction, "After 202612221200001_WidenCopilotInteractionIds.manual.sql run 202612281700001_IndexCopilotPromptSentiment.manual.sql");
+                StringAssert.Contains(upgrade.AdminAction, "37 MiB per million interactions");
                 StringAssert.Contains(upgrade.AdminAction, "have a DBA run the matching manual script as dbo");
                 StringAssert.Contains(upgrade.AdminAction, "Keep the conversation_content schema DENY");
                 StringAssert.Contains(service.Purpose, "even with both capture switches off, so content kept earlier still expires",
