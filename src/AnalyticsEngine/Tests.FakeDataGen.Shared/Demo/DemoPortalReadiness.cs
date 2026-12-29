@@ -32,7 +32,7 @@ namespace Tests.FakeDataGen.Demo
             if (write == null) return;
             write(string.Empty);
             write("To view this data, point a web application at it with:");
-            write($"  connectionStrings   SPOInsightsEntities = Server=(localdb)\\MSSQLLocalDB;Database={database};Integrated Security=True");
+            write($"  connectionStrings   {Common.Entities.Config.AppConnectionStrings.DatabaseName} = Server=(localdb)\\MSSQLLocalDB;Database={database};Integrated Security=True");
             write("  appSettings         ImportJobSettings = " + ImportSettings(areas));
             if ((areas & DemoArea.CopilotCredits) != 0)
                 write("  appSettings         CopilotCostConnectionEnabled = true");

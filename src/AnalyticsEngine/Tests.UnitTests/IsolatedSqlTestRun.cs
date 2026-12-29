@@ -23,7 +23,7 @@ namespace Tests.UnitTests
             if (!Guid.TryParseExact(runId, "N", out var id))
                 throw new InvalidOperationException("Use Run-IsolatedSqlTests.ps1 to start an isolated SQL test run.");
 
-            var analytics = ReadLocalDb("SPOInsightsEntities", "UT_Run_" + id.ToString("N"));
+            var analytics = ReadLocalDb(TestsAppConfig.SqlName, "UT_Run_" + id.ToString("N"));
             var office = ReadLocalDb("UnitTestingOffice365Services", "UT_Office_" + id.ToString("N"));
             try
             {

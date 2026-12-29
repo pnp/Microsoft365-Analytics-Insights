@@ -27,11 +27,11 @@ namespace Common.Entities
     {
         #region Constructors
 #if DEBUG
-        public AnalyticsEntitiesContext() : this("name=SPOInsightsEntities", false,
-            !AzureSqlTokenAuth.NeedsAccessToken(System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"]?.ConnectionString)) { }
+        public AnalyticsEntitiesContext() : this("name=" + AppConnectionStrings.DatabaseConnectionName, false,
+            !AzureSqlTokenAuth.NeedsAccessToken(System.Configuration.ConfigurationManager.ConnectionStrings[AppConnectionStrings.DatabaseConnectionName]?.ConnectionString)) { }
 #else
 
-        public AnalyticsEntitiesContext() : this("name=SPOInsightsEntities", false, false) { }
+        public AnalyticsEntitiesContext() : this("name=" + AppConnectionStrings.DatabaseConnectionName, false, false) { }
 #endif
 
 
@@ -668,7 +668,7 @@ namespace Common.Entities
     {
         /// <summary>
         /// The ADO.NET invariant name Azure App Service injects for a connection string saved with type
-        /// <c>SQLAzure</c>, which is how the installer stores <c>SPOInsightsEntities</c>.
+        /// <c>SQLAzure</c>, which is how the installer stores both analytics database names.
         /// </summary>
         internal const string LegacyProviderInvariantName = "System.Data.SqlClient";
 
@@ -681,7 +681,7 @@ namespace Common.Entities
 
             // Azure App Service rewrites a connection string saved as type SQLAzure into the
             // SQLAZURECONNSTR_ environment variable and hands it to .NET Framework with
-            // providerName="System.Data.SqlClient". The installer saves SPOInsightsEntities with that
+            // providerName="System.Data.SqlClient". The installer saves both database names with that
             // type, and every existing deployment already has it, so the running web app and web jobs
             // ask EF for the OLD invariant name no matter what this build prefers.
             //

@@ -2,6 +2,7 @@ using Azure;
 using App.ControlPanel.Engine.Entities;
 using App.ControlPanel.Engine.InstallerTasks;
 using App.ControlPanel.Engine.Models;
+using Azure.Messaging.ServiceBus;
 using Azure.ResourceManager.AppService;
 using Azure.ResourceManager.AppService.Models;
 using Azure.ResourceManager.Automation;
@@ -12,6 +13,7 @@ using Azure.ResourceManager.Storage;
 using CloudInstallEngine.Azure;
 using CloudInstallEngine.Azure.InstallTasks;
 using CloudInstallEngine.Models;
+using Common.Entities.Config;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
@@ -719,29 +721,22 @@ namespace App.ControlPanel.Engine
             var url = $"https://{webApp.Data.HostNames.First()}/";
 
             var appSettings = new AppServiceConfigurationDictionary();
-            appSettings.Properties.Add("WebAppURL", url);
-            appSettings.Properties.Add("ClientID", this.Config.RuntimeAccountOffice365.ClientId);
-            appSettings.Properties.Add("ClientSecret", this.Config.RuntimeAccountOffice365.Secret);
-            appSettings.Properties.Add("TenantGUID", this.Config.RuntimeAccountOffice365.DirectoryId);
-            appSettings.Properties.Add("KeyVaultURL", keyVaultUri.ToString());
+            appSettings.Properties.Add(RuntimeSettings.LegacyMirrors, "true");
+            RuntimeSettings.WebAppUrl.Write(appSettings.Properties, url);
+            RuntimeSettings.ClientId.Write(appSettings.Properties, this.Config.RuntimeAccountOffice365.ClientId);
+            RuntimeSettings.ClientSecret.Write(appSettings.Properties, this.Config.RuntimeAccountOffice365.Secret);
+            RuntimeSettings.TenantId.Write(appSettings.Properties, this.Config.RuntimeAccountOffice365.DirectoryId);
+            RuntimeSettings.KeyVaultUrl.Write(appSettings.Properties, keyVaultUri.ToString());
             appSettings.Properties.Add("WEBSITE_LOAD_USER_PROFILE", "1");       // So certificate loading works - https://learn.microsoft.com/en-us/azure/app-service/reference-app-settings?tabs=kudu%2Cdotnet#build-automation
 
             // App Insights REST calls have sometimes failed. If they did & we have no config, just don't update this bit of the config & they'll have to do it manually
             if (!string.IsNullOrEmpty(appInsights?.ConnectionString))
             {
-                appSettings.Properties.Add("AppInsightsConnectionString", appInsights.ConnectionString);
+                RuntimeSettings.AppInsights.Write(appSettings.Properties, appInsights.ConnectionString);
             }
 
-            if (this.Config.CognitiveServicesEnabled)
-            {
-                appSettings.Properties.Add("CognitiveEndpoint", cognitiveServicesInfo.Endpoint);
-                appSettings.Properties.Add("CognitiveKey", cognitiveServicesInfo.Key);
-            }
-            else
-            {
-                appSettings.Properties.Add("CognitiveEndpoint", string.Empty);
-                appSettings.Properties.Add("CognitiveKey", string.Empty);
-            }
+            RuntimeSettings.CognitiveEndpoint.Write(appSettings.Properties, Config.CognitiveServicesEnabled ? cognitiveServicesInfo.Endpoint : string.Empty);
+            RuntimeSettings.CognitiveKey.Write(appSettings.Properties, Config.CognitiveServicesEnabled ? cognitiveServicesInfo.Key : string.Empty);
 
             // These settings are always installer-managed. Writing empty values when disabled clears
             // settings from older deployments without deleting the Azure OpenAI resource or deployment.
@@ -793,11 +788,16 @@ namespace App.ControlPanel.Engine
             _siteConfiguration = null;
             PreserveUnmanagedAppSettings(snapshot.AppSettings, appSettings);
             var connectionStrings = snapshot.UnmanagedConnectionStrings;
-            connectionStrings.Properties.Add(SqlConnectionName, new ConnStringValueTypePair(sqlConnectionString, ConnectionStringType.SqlAzure));
+            foreach (var name in SqlConnectionNames)
+                connectionStrings.Properties.Add(name, new ConnStringValueTypePair(sqlConnectionString, ConnectionStringType.SqlAzure));
             foreach (var name in StorageConnectionNames)
                 connectionStrings.Properties.Add(name, new ConnStringValueTypePair(storageConnectionString, ConnectionStringType.Custom));
             if (!string.IsNullOrWhiteSpace(serviceBusConnectionString))
-                connectionStrings.Properties.Add(ServiceBusConnectionName, new ConnStringValueTypePair(serviceBusConnectionString, ConnectionStringType.Custom));
+            {
+                var reference = ServiceBusReference(serviceBusConnectionString);
+                foreach (var name in ServiceBusConnectionNames)
+                    connectionStrings.Properties.Add(name, new ConnStringValueTypePair(reference, ConnectionStringType.Custom));
+            }
 
             await RunConfigurationStepAsync("site configuration", token => UpdatePostCreateSiteConfigAsync(webApp, appServicePlan, token), CancellationToken);
             await WriteApplicationSettingsAsync(webApp, appSettings, CancellationToken);
@@ -821,12 +821,23 @@ namespace App.ControlPanel.Engine
             }
         }
 
-        private const string SqlConnectionName = "SPOInsightsEntities";
-        private const string ServiceBusConnectionName = "ServiceBus";
-        private static readonly string[] StorageConnectionNames = { "AzureWebJobsDashboard", "AzureWebJobsStorage", "Storage" };
+        private static readonly string[] SqlConnectionNames = { AppConnectionStrings.DatabaseName, AppConnectionStrings.LegacyDatabaseName };
+        private static readonly string[] ServiceBusConnectionNames = { AppConnectionStrings.ServiceBusName, AppConnectionStrings.LegacyServiceBusName };
+        private static readonly string[] StorageConnectionNames = { AppConnectionStrings.StorageName, AppConnectionStrings.LegacyStorageName,
+            AppConnectionStrings.WebJobsStorage, AppConnectionStrings.WebJobsDashboard };
         // Redis was retired; ServiceBus is still ours even when disabled.
-        private static readonly HashSet<string> OwnedConnectionNames = new HashSet<string>(StorageConnectionNames, StringComparer.OrdinalIgnoreCase)
-            { SqlConnectionName, ServiceBusConnectionName, "Redis" };
+        private static readonly HashSet<string> OwnedConnectionNames = new HashSet<string>(
+            StorageConnectionNames.Concat(SqlConnectionNames).Concat(ServiceBusConnectionNames), StringComparer.OrdinalIgnoreCase) { "Redis" };
+
+        // Both the current and rollback clients authenticate with Entra. Do not publish the
+        // provisioning policy's SAS credentials in either copy of the queue address.
+        private static string ServiceBusReference(string connectionString)
+        {
+            var parts = ServiceBusConnectionStringProperties.Parse(connectionString);
+            if (parts.Endpoint == null || string.IsNullOrWhiteSpace(parts.EntityPath))
+                throw new InvalidOperationException("The Service Bus configuration is missing an endpoint or queue.");
+            return $"Endpoint={parts.Endpoint};EntityPath={parts.EntityPath}";
+        }
 
         private sealed class SiteConfigurationSnapshot
         {

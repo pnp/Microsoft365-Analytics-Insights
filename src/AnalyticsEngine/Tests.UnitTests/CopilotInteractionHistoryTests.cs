@@ -802,7 +802,7 @@ VALUES (2, '20000101', 0, NULL), (6, NULL, 2, '20000103');");
 
         private static void RequireIsolatedLocalDb()
         {
-            var connection = System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"]?.ConnectionString;
+            var connection = TestsAppConfig.SqlConnectionString;
             if (connection == null || new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connection).DataSource
                     .IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) < 0)
                 Assert.Inconclusive("An isolated synthetic LocalDB test database is required.");

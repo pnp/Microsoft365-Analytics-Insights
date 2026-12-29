@@ -6,6 +6,9 @@ namespace Tests.UnitTests
 {
     public class TestsAppConfig : AppConfig
     {
+        internal static string SqlName => AppConnectionStrings.DatabaseConnectionName;
+        internal static string SqlConnectionString => ConfigurationManager.ConnectionStrings[SqlName]?.ConnectionString;
+
         public TestsAppConfig()
         {
             this.TestCopilotDocContextIdSpSite = ConfigurationManager.AppSettings.Get("TestCopilotDocContextIdSpSite");

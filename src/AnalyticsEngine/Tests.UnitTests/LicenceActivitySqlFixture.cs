@@ -2,7 +2,6 @@ using Common.Entities.LicenceActivity;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Configuration;
 using Microsoft.Data.SqlClient;
 using System.Globalization;
 using System.IO;
@@ -211,11 +210,11 @@ VALUES (N'" + RetainedMarker + "');");
 
         private static SqlConnectionStringBuilder LocalDbConnectionBuilder(string database)
         {
-            var configured = ConfigurationManager.ConnectionStrings["SPOInsightsEntities"];
+            var configured = TestsAppConfig.SqlConnectionString;
             if (configured == null)
-                throw new InvalidOperationException("The SPOInsightsEntities connection string is required.");
+                throw new InvalidOperationException("The analytics database connection string is required.");
 
-            var builder = new SqlConnectionStringBuilder(configured.ConnectionString);
+            var builder = new SqlConnectionStringBuilder(configured);
             if (builder.DataSource.IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) < 0)
                 throw new InvalidOperationException(
                     "Retained licence-activity performance databases are allowed only on LocalDB.");

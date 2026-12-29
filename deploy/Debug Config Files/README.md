@@ -1,5 +1,8 @@
 # Debugging Solution in VS 
 To avoid storing sensitive credentials and configuration in git, we have exclusions setup for debug versions of configuration files. The debug templates are here for each project type.
+
+The samples use `Identity_` and `Resources_` names. Existing untracked transforms still work: the portal and WebJobs read legacy names for at least two stable releases. To migrate a local copy, move the runtime ID, tenant and secret together, and move the Language endpoint and optional key together. An omitted grouped credential does not inherit the old one. Rename `SPOInsightsEntities` to `Resources_AnalyticsDatabase` without changing its provider or authentication. Do not rename imports or filters. See the [configuration reference](https://github.com/pnp/Microsoft365-Analytics-Insights/wiki/Configuration%20Reference) for all aliases.
+
 To compile these projects in visual studio, you need to copy one of the templates to your project folder
 
 | Project | Required Template

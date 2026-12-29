@@ -216,7 +216,7 @@ namespace Tests.UnitTests
         public async Task Import_AnIncompleteWindow_PreservesTheWatermark_AndFailsTheRunOnlyIfAllReadsFailed(
             bool withSuccessfulUser, string failure)
         {
-            var connection = System.Configuration.ConfigurationManager.ConnectionStrings["SPOInsightsEntities"]?.ConnectionString;
+            var connection = TestsAppConfig.SqlConnectionString;
             if (connection == null || new SqlConnectionStringBuilder(connection).DataSource.IndexOf("(localdb)", StringComparison.OrdinalIgnoreCase) < 0)
                 Assert.Inconclusive("An isolated synthetic LocalDB test database is required.");
 

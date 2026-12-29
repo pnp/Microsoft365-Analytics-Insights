@@ -2,6 +2,27 @@
 # Run with: Invoke-Pester .\Deploy-AppServiceContent.Tests.ps1 -EnableExit
 . "$PSScriptRoot\Deploy-AppServiceContent.ps1" -WebAppName contoso-analytics
 
+Describe 'Database upgrade connection selection' {
+    It 'prefers the grouped name over a higher priority legacy provider prefix' {
+        $values = @{ CUSTOMCONNSTR_Resources_AnalyticsDatabase = 'grouped'; SQLAZURECONNSTR_SPOInsightsEntities = 'legacy' }
+        Get-AnalyticsDatabaseConnection { param($name) $values[$name] } | Should Be 'grouped'
+    }
+
+    It 'honours old-installer rotations on a mirrored site' {
+        $values = @{ APPSETTING_RuntimeConfig_LegacyMirrors = 'true'; SQLAZURECONNSTR_Resources_AnalyticsDatabase = 'stale'; SQLCONNSTR_SPOInsightsEntities = 'rotated' }
+        Get-AnalyticsDatabaseConnection { param($name) $values[$name] } | Should Be 'rotated'
+    }
+
+    It 'accepts all supported legacy prefixes and ignores empty placeholders' {
+        foreach ($prefix in 'SQLAZURECONNSTR_', 'SQLCONNSTR_', 'CUSTOMCONNSTR_') {
+            $values = @{ SQLAZURECONNSTR_Resources_AnalyticsDatabase = '  ' }
+            $values["${prefix}SPOInsightsEntities"] = 'legacy'
+            Get-AnalyticsDatabaseConnection { param($name) $values[$name] } | Should Be 'legacy'
+        }
+        Get-AnalyticsDatabaseConnection { param($name) $null } | Should BeNullOrEmpty
+    }
+}
+
 Describe 'Database upgrade before content deployment' {
     BeforeEach {
         $script:calls = New-Object 'System.Collections.Generic.List[string]'

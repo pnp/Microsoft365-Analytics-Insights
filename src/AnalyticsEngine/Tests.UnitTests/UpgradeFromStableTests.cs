@@ -286,8 +286,7 @@ INSERT INTO dbo.copilot_event_files (copilot_chat_id, file_extension_id, url_id,
 
         private static string ScratchConnectionString(string dbName)
         {
-            var configured = System.Configuration.ConfigurationManager
-                .ConnectionStrings["SPOInsightsEntities"].ConnectionString;
+            var configured = TestsAppConfig.SqlConnectionString;
             return new SqlConnectionStringBuilder(configured) { InitialCatalog = dbName }.ConnectionString;
         }
 

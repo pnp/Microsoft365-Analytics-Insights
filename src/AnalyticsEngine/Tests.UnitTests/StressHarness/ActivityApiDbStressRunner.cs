@@ -60,9 +60,8 @@ namespace Tests.UnitTests.StressHarness
             // trying to measure, so silence Debug/Trace output for the duration of the load test.
             System.Diagnostics.Trace.Listeners.Clear();
 
-            // Point the real persistence manager's parameterless AnalyticsEntitiesContext()
-            // (name=SPOInsightsEntities) at our target DB.
-            ForceRuntimeConnectionString("SPOInsightsEntities", connectionString);
+            // Point the real persistence manager's parameterless AnalyticsEntitiesContext() at our target DB.
+            ForceRuntimeConnectionString(TestsAppConfig.SqlName, connectionString);
 
             var prepSw = Stopwatch.StartNew();
             log($"[prep] Resetting target database to an empty state (COLD)...");
@@ -375,7 +374,7 @@ namespace Tests.UnitTests.StressHarness
 
         /// <summary>
         /// Injects/overrides a runtime connection string in <see cref="ConfigurationManager"/> so
-        /// <c>new AnalyticsEntitiesContext()</c> (name=SPOInsightsEntities) resolves to our target DB.
+        /// <c>new AnalyticsEntitiesContext()</c> resolves to our target DB.
         /// </summary>
         private static void ForceRuntimeConnectionString(string name, string connectionString)
         {
