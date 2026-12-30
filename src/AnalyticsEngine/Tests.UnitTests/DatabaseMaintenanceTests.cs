@@ -8,6 +8,8 @@ using Common.Entities.Licences;
 using Microsoft.Data.SqlClient;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
+using System.Data.Entity.Infrastructure;
+using System.Data.Entity.Migrations;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -18,6 +20,24 @@ namespace Tests.UnitTests
     [TestClass]
     public class DatabaseMaintenanceTests
     {
+        [TestMethod]
+        public void ResumingAfterInitialSchema_LeavesDeletionOffAndPointsToAdministration()
+        {
+            using (var db = ScratchDatabase.Create("MaintenanceResume"))
+            {
+                new DbMigrator(new Common.Entities.Migrations.Configuration
+                {
+                    TargetDatabase = new DbConnectionInfo(db.ConnectionString, "Microsoft.Data.SqlClient")
+                }).Update("201803011136562_v1");
+
+                var log = new StringWriter();
+                DatabaseUpgrader.CheckDbUpgraded(new DatabaseUpgradeInfo { ConnectionString = db.ConnectionString }, log.WriteLine);
+                Assert.AreEqual(false, db.Scalar("SELECT cleanup_enabled FROM dbo.database_maintenance WHERE id = 1"));
+                StringAssert.Contains(log.ToString(), "History cleanup is off.");
+                StringAssert.Contains(log.ToString(), "Administration > Service configuration");
+            }
+        }
+
         [TestMethod]
         public async Task NewDatabase_DefaultsToOneYear_AndAnOperatorChangeSurvivesReinstallation()
         {

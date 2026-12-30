@@ -264,6 +264,15 @@ switch ($MaintenanceType.ToLower()) {
     }
 }
 
+function Get-MaintenanceFailure($Exception) {
+    while ($Exception) {
+        if ($Exception -is [System.Data.SqlClient.SqlException]) { return "SQL error $($Exception.Number)" }
+        $Exception = $Exception.InnerException
+    }
+    return 'command failure'
+}
+
+$stage = 'SQL connection'
 $started = $false
 $cleanupError = $null
 try {
@@ -272,51 +281,70 @@ try {
     $Cmd.Connection = $DatabaseConnection
     $Cmd.CommandTimeout = 9600
     if ($MaintenanceType -eq 'weekly') {
+        $stage = 'Weekly maintenance lock and schema check'
         $Cmd.CommandText = @'
 DECLARE @lock int;
 EXEC @lock = sys.sp_getapplock @Resource = 'AnalyticsWeeklyMaintenance', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0;
 IF @lock < 0 THROW 51000, 'Weekly maintenance is already running.', 1;
+SELECT COUNT(*) FROM dbo.__MigrationHistory
+WHERE ContextKey = N'Common.Entities.Migrations.Configuration' AND MigrationId = N'202612281500001_DatabaseMaintenance';
+'@
+        # Keep policy SQL in a separate batch: a deferred upgrade may not have the table yet.
+        if ($Cmd.ExecuteScalar() -eq 0) {
+            Write-Warning 'History cleanup skipped until the DBA applies 202612281500001_DatabaseMaintenance. Running index and statistics maintenance only.'
+        } else {
+            $stage = 'Maintenance policy check'
+            $Cmd.CommandText = @'
 UPDATE dbo.database_maintenance SET last_started_utc = SYSUTCDATETIME(), last_result = 'running' WHERE id = 1;
 IF @@ROWCOUNT <> 1 THROW 51000, 'Missing database maintenance policy.', 1;
 '@
-        $Cmd.ExecuteNonQuery() | Out-Null
-        $started = $true
-        $Cmd.CommandTimeout = 1020
-        $Cmd.CommandText = $SqlCleanup
-        try {
-            $cleanup = $Cmd.ExecuteScalar()
-            Write-Output "History cleanup: $cleanup"
-        }
-        catch {
-            if ($DatabaseConnection.State -ne 'Open') { throw }
-            $cleanupError = $_
-            Write-Warning 'History cleanup failed. Continuing with index and statistics maintenance.'
+            $Cmd.ExecuteNonQuery() | Out-Null
+            $started = $true
+            $stage = 'History cleanup'
+            $Cmd.CommandTimeout = 1020
+            $Cmd.CommandText = $SqlCleanup
+            try {
+                $cleanup = $Cmd.ExecuteScalar()
+                Write-Output "History cleanup: $cleanup"
+            }
+            catch {
+                if ($DatabaseConnection.State -ne 'Open') { throw }
+                $cleanupError = Get-MaintenanceFailure $_.Exception
+                Write-Warning "History cleanup failed ($cleanupError). Continuing with index and statistics maintenance."
+            }
         }
         $Cmd.CommandTimeout = 9400
     }
 
+    $stage = 'Index maintenance'
     $Cmd.CommandText = $SqlCmd
     $Cmd.ExecuteNonQuery() | Out-Null
-    if ($cleanupError) {
-        Write-Output 'Index maintenance completed, but history cleanup failed.'
-        throw $cleanupError
-    }
     if ($started) {
-        $Cmd.CommandText = "UPDATE dbo.database_maintenance SET last_completed_utc = SYSUTCDATETIME(), last_result = @result WHERE id = 1"
-        $Cmd.Parameters.Add('@result', [System.Data.SqlDbType]::VarChar, 20).Value = $cleanup
-        $Cmd.ExecuteNonQuery() | Out-Null
+        $stage = 'Maintenance result update'
+        if (!$cleanupError) {
+            $Cmd.CommandText = "UPDATE dbo.database_maintenance SET last_completed_utc = SYSUTCDATETIME(), last_result = @result WHERE id = 1"
+            $Cmd.Parameters.Add('@result', [System.Data.SqlDbType]::VarChar, 20).Value = $cleanup
+            $Cmd.ExecuteNonQuery() | Out-Null
+        } else {
+            $Cmd.CommandText = "UPDATE dbo.database_maintenance SET last_result = 'failed' WHERE id = 1"
+            $Cmd.ExecuteNonQuery() | Out-Null
+        }
     }
 
     Write-Output "Index maintenance $MaintenanceType completed"
 }
 catch {
+    $failure = "$stage failed ($(Get-MaintenanceFailure $_.Exception))."
+    if ($cleanupError) { $failure = "History cleanup failed ($cleanupError). $failure" }
     if ($started -and $DatabaseConnection.State -eq 'Open') {
         $Cmd.CommandText = "IF @@TRANCOUNT > 0 ROLLBACK; UPDATE dbo.database_maintenance SET last_result = 'failed' WHERE id = 1"
-        $Cmd.ExecuteNonQuery() | Out-Null
+        try { $Cmd.ExecuteNonQuery() | Out-Null }
+        catch { Write-Warning "Could not record the failed result ($(Get-MaintenanceFailure $_.Exception))." }
     }
-    throw
+    throw $failure
 }
 finally {
     $DatabaseConnection.Close()
     $DatabaseConnection.Dispose()
 }
+if ($cleanupError) { throw "History cleanup failed ($cleanupError). Index maintenance completed." }

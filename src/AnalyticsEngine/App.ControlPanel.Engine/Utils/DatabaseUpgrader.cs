@@ -167,6 +167,8 @@ namespace App.ControlPanel.Engine
                     context.Database.Initialize(true);
                     if (freshInstall)
                         context.Database.ExecuteSqlCommand("UPDATE dbo.database_maintenance SET cleanup_enabled = 1 WHERE id = 1 AND revision = 0;");
+                    else if (context.Database.SqlQuery<int>("SELECT COUNT(*) FROM dbo.database_maintenance WHERE id = 1 AND revision = 0 AND cleanup_enabled = 0;").Single() == 1)
+                        log?.Invoke("History cleanup is off. Upgrades and resumed installations do not enable deletion. Review Weekly database maintenance in Administration > Service configuration.");
 
                     // If we're here, the DB schema is up to date. Read something just to be sure.
                     log?.Invoke($"--Reading config table...");

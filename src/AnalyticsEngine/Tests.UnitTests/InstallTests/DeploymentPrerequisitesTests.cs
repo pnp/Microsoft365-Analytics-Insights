@@ -322,7 +322,9 @@ namespace Tests.UnitTests.InstallTests
             Assert.AreEqual(0, initial.Workloads.Count);
             Assert.IsFalse(initial.Requirements.Any(r => r.Category == PrerequisiteCategory.ApplicationPermissions));
             Assert.IsFalse(initial.Requirements.Any(r => r.Id == "resource-service-bus"));
-            StringAssert.Contains(initial.Requirements.Single(r => r.Id == "resource-automation").AdminAction, "opt-in on upgrades");
+            var maintenance = initial.Requirements.Single(r => r.Id == "resource-automation").AdminAction;
+            StringAssert.Contains(maintenance, "opt-in on upgrades and installations resumed");
+            StringAssert.Contains(maintenance, "202612281500001_DatabaseMaintenance, the weekly job runs index and statistics maintenance only");
             Assert.IsTrue(initial.Requirements.Any(r => r.Id == "automation-sql"));
             config.ServiceBusEnabled = true;
             config.CognitiveServicesEnabled = true;

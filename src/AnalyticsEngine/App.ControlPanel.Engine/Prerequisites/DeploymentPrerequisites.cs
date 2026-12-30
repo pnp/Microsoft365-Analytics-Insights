@@ -827,7 +827,7 @@ namespace App.ControlPanel.Engine.Prerequisites
                     "The installer assigns this role on the OpenAI resource only. No resource-management role is needed for inference.");
             }
             b.Resource("automation", "Azure Automation account + weekly database maintenance", "All deployments, including those without usage reports",
-                "Register Microsoft.Automation and allow runbook, schedule and job schedule management. Verify Database_Maintenance (weekly, Sunday 23:00 UTC by default) can reach SQL. Review history retention in Administration: 365 days on a new database, opt-in on upgrades. Restrict runbook editing and credential access.");
+                "Register Microsoft.Automation and allow runbook, schedule and job schedule management. Verify Database_Maintenance (weekly, Sunday 23:00 UTC by default) can reach SQL. Until the DBA applies 202612281500001_DatabaseMaintenance, the weekly job runs index and statistics maintenance only. Review history retention in Administration: 365 days on a new database, opt-in on upgrades and installations resumed after initial schema creation. Restrict runbook editing and credential access.");
             if (config.SqlAuthMode == SqlServerAuthMode.EntraId)
                 b.Add("automation-sql", PrerequisiteCategory.RuntimeAccess, "db_owner (maintenance runbooks)",
                     "Automation account managed identity - SQL contained user", "Analytics database only",
