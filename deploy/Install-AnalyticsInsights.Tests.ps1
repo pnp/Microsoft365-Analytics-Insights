@@ -27,16 +27,16 @@ Describe 'PowerShell installer' {
             try {
                 foreach ($file in $Files) {
                     $stream = $zip.CreateEntry($file).Open()
-                    try { $stream.WriteByte(1) } finally { $stream.Dispose() }
+                    try { if (!$file.EndsWith('/')) { $stream.WriteByte(1) } } finally { $stream.Dispose() }
                 }
             } finally { $zip.Dispose() }
         }
 
         function New-TestRelease {
-            New-TestZip 'Website.zip' @('Web/Web.config','Web/bin/Web.AnalyticsWeb.dll','Web/Scripts/portal/build/index.html')
-            New-TestZip 'AppInsightsImporter.zip' @('AppInsightsImporter/settings.job','AppInsightsImporter/SPOInsights.WebJob.AppInsightsImporter.exe')
+            New-TestZip 'Website.zip' @('Web/','Web/Web.config','Web/bin/Web.AnalyticsWeb.dll','Web/bin/','Web/Scripts/portal/build/index.html','Web/empty/')
+            New-TestZip 'AppInsightsImporter.zip' @('AppInsightsImporter/settings.job','AppInsightsImporter/SPOInsights.WebJob.AppInsightsImporter.exe','AppInsightsImporter/empty/')
             New-TestZip 'Office365ActivityImporter.zip' @('Office365ActivityImporter/settings.job','Office365ActivityImporter/SPOInsights.WebJob.Office365ActivityImport.exe')
-            Set-Content (Join-Path $TestDrive "$migration.manual.sql") "SELECT '$previous';`nGO`nSELECT '$migration';"
+            Set-Content (Join-Path $TestDrive "$migration.manual.sql") "/*`nUse a maintenance window.`n*/`nSELECT '$previous';`nGO`nSELECT '$migration';"
             Set-Content (Join-Path $TestDrive 'repair_contoso.sql') "THROW 50000, 'Not a migration', 1;"
             $manifest = @{
                 commit = 'a' * 40
@@ -244,11 +244,49 @@ Describe 'PowerShell installer' {
         $release = Read-AnalyticsRelease $TestDrive $digest Review
         $zip = [IO.Compression.ZipArchive]::new([IO.MemoryStream]::new($release.Package))
         try {
-            $zip.Entries.Count | Should Be 7
+            $zip.Entries.Count | Should Be 9
+            $zip.GetEntry('empty/').Length | Should Be 0
+            $zip.GetEntry('app_data/jobs/continuous/AppInsightsImporter/empty/').Length | Should Be 0
+            $zip.GetEntry('bin/') | Should BeNullOrEmpty
             $zip.GetEntry('Web.config').Length | Should Be 1
             $zip.GetEntry('app_data/jobs/continuous/AppInsightsImporter/settings.job').Length | Should Be 1
             $zip.GetEntry('app_data/jobs/continuous/Office365ActivityImporter/settings.job').Length | Should Be 1
         } finally { $zip.Dispose() }
+    }
+
+    It 'checks empty directory paths and rejects file and directory collisions in either order' {
+        foreach ($files in @(
+            @('Web/tmp','Web/TMP/'), @('Web/tmp/','Web/Tmp'), @('Web/tmp/file','Web/TMP'),
+            @('Web/tmp','Web/tmp/sub/'), @('Web/app_data/jobs/'), @('Web/../'), @('Other/empty/')
+        )) {
+            $folder = [guid]::NewGuid().ToString('N')
+            $root = New-Item -ItemType Directory -Path (Join-Path $TestDrive $folder)
+            New-TestZip "$folder\Website.zip" $files
+            $hash = (Get-FileHash (Join-Path $root.FullName 'Website.zip')).Hash
+            $reason = if ($files[0] -in 'Web/../','Other/empty/') { 'Unexpected archive path' } else { 'Conflicting deployment path' }
+            Assert-Refused { New-AnalyticsPackage @{ Directory = $root.FullName; Hashes = @{ 'Website.zip' = $hash } } } $reason
+        }
+    }
+
+    It 'sends historical script edits and discontinuous migration pairs to the DBA without guessing' {
+        $folder = Join-Path $TestDrive 'mixed'
+        $null = New-Item -ItemType Directory -Path $folder
+        Copy-Item (Join-Path $TestDrive "$migration.manual.sql") $folder
+        $old = '199901020000001_ContosoHistorical'
+        $script = Join-Path $folder "$old.manual.sql"
+        Set-Content $script "SELECT '199901010000001_ContosoInitial', '$old';"
+        $mixed = Get-Content $manifestPath -Raw | ConvertFrom-Json
+        $mixed.assets += @{ name = "$old.manual.sql"; sha256 = (Get-FileHash $script).Hash }
+        $mixedPath = Join-Path $folder 'release-manifest.json'
+        $mixed | ConvertTo-Json -Depth 5 | Set-Content $mixedPath
+        Assert-Refused { Read-AnalyticsRelease $folder $null TestDatabase } 'historical edits. Use the DBA route'
+        $mixed.migrations += "src/AnalyticsEngine/Common/Entities/Migrations/$old.cs"
+        $mixed | ConvertTo-Json -Depth 5 | Set-Content $mixedPath
+        Assert-Refused { Read-AnalyticsRelease $folder $null UpgradeDatabase } 'broken predecessor chain'
+        Set-Content $script "/* Header */ USE Contoso;`nSELECT '199901010000001_ContosoInitial', '$old';"
+        $mixed.assets[-1].sha256 = (Get-FileHash $script).Hash
+        $mixed | ConvertTo-Json -Depth 5 | Set-Content $mixedPath
+        Assert-Refused { Read-AnalyticsRelease $folder $null UpgradeDatabase } "chain at $old"
     }
 
     It 'refuses a different manifest, modified SQL or a package with a parent path' {

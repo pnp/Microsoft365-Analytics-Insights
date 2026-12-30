@@ -87,9 +87,13 @@ $migrator.Update($env:CONTOSO_FIXTURE_BASELINE)
 
     # Interrupt after a committed stamp, before the driver can check it.
     $interrupted = $steps[0].Clone()
-    $interrupted.Sql += "`nGO`nTHROW 50000, 'Contoso interruption', 1;"
+    $interrupted.Sql += "`nGO`nPRINT 'Private progress'; THROW 50000, 'Contoso interruption', 1;"
     try { Invoke-ReleaseMigrations $db @($interrupted) -Apply; throw 'Ignored SQL failure.' }
-    catch { if ($_.Exception.Message -notlike '*Contoso interruption*') { throw } }
+    catch {
+        $message = $_.Exception.Message
+        if ($message -notlike "SQL error 50000 at $($interrupted.Id)*batch*Keep writers paused*TestDatabase*DBA*UpgradeDatabase*" -or
+            $message -match 'Contoso interruption|Private progress') { throw 'Missing or unsafe SQL recovery guidance.' }
+    }
     $other = [System.Data.SqlClient.SqlConnection]::new($db.ConnectionString)
     try {
         $other.Open()

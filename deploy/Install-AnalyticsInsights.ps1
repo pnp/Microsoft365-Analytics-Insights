@@ -12,6 +12,12 @@
     DeployContent requires Kudu to report both jobs stopped on every instance.
     It publishes the portal and both WebJobs and restarts the site.
     Neither operation changes settings, grants, runbooks or SharePoint.
+    ZIP deployment is not a clean of the site. Legacy files with no prior
+    deployment manifest may remain. Back up operator files outside the site,
+    check for path conflicts before upload and verify obsolete files afterwards.
+    A release manifest lists changed files, not just new migrations. If edited
+    historical scripts prevent a single verified chain, use the DBA route.
+    Never remove entries from an approved manifest to make it run.
 
     Use 64-bit Windows PowerShell 5.1 (.NET Framework 4.8, included with
     Windows 11) or PowerShell 7.6+, with FullLanguage approval. Start with
@@ -35,7 +41,10 @@
     point, drain traffic, pause runbooks and all writers, set WEBJOBS_STOPPED=1
     and wait for both jobs to stop. Do not run another deployment concurrently.
     On failure keep writers paused. Check history with the DBA before resuming;
-    committed SQL is not rolled back. Check Kudu before retrying an upload.
+    committed SQL is not rolled back. Run TestDatabase with the same release.
+    UpgradeDatabase skips verified migrations, not individual batches. For an
+    interrupted script verify it is safe to start again from its first batch.
+    Check Kudu before retrying an upload.
     Verify the portal before restoring the prior WebJobs setting and traffic.
 .PARAMETER ConfigPath
     Trusted saved installer JSON. Required except for CheckPrerequisites.
