@@ -156,7 +156,7 @@ namespace Tests.UnitTests
             Sql(AddCopilotCostPreview.Up_Sql);
             Sql(AddCopilotCostPreview.Purge_Sql);
             Sql(@"DELETE dbo.copilot_cost_services;DELETE dbo.copilot_cost_unevaluated;DELETE dbo.copilot_cost_observations;
-DELETE dbo.copilot_cost_history;DELETE dbo.copilot_cost_context;DELETE dbo.copilot_cost_pages;
+TRUNCATE TABLE dbo.copilot_cost_history;DELETE dbo.copilot_cost_context;DELETE dbo.copilot_cost_pages;
 DELETE dbo.copilot_cost_work;DELETE dbo.copilot_cost_runs;
 DELETE dbo.copilot_cost_control;
 IF OBJECT_ID(N'dbo.users',N'U') IS NULL CREATE TABLE dbo.users(id int IDENTITY PRIMARY KEY,user_name varchar(250),azure_ad_id nvarchar(max));
@@ -643,13 +643,13 @@ INSERT dbo.__MigrationHistory VALUES('202610221500003_UniqueOnlineMeetingIds','S
 
         [TestMethod]
         [TestCategory("SyntheticScale")]
-        public void Synthetic200kDirectoryAndMillionBundleQueriesRemainBounded()
+        public async Task Synthetic200kDirectoryAndMillionBundleQueriesRemainBounded()
         {
             var timer = Stopwatch.StartNew();
             Sql(@"
 DECLARE @run uniqueidentifier='00000000-0000-0000-0000-000000000010';
 INSERT dbo.copilot_cost_runs(run_id,generation,inventory_date,last_served,inventory_complete,context_phase)
- VALUES(@run,'synthetic-scale','20000101',SYSDATETIMEOFFSET(),1,2);
+ VALUES(@run,'synthetic-scale',CONVERT(date,SYSUTCDATETIME()),'20000101',1,2);
 ;WITH n AS(SELECT TOP(200000) ROW_NUMBER() OVER(ORDER BY(SELECT NULL)) n FROM sys.all_objects a CROSS JOIN sys.all_objects b)
 INSERT dbo.copilot_cost_work(run_id,object_id,next_attempt)
  SELECT @run,CONVERT(uniqueidentifier,CONVERT(binary(16),n)),'20000101' FROM n;
@@ -657,13 +657,14 @@ INSERT dbo.users(user_name,azure_ad_id)
  SELECT 'synthetic@contoso.example',CONVERT(nvarchar(36),object_id) FROM dbo.copilot_cost_work;
 INSERT dbo.copilot_cost_observations(observation_date,object_id,observed_at,quality,selection_status)
  SELECT DATEADD(day,ROW_NUMBER() OVER(ORDER BY object_id)%400,CONVERT(date,'20000101')),object_id,
- '2001-01-01T00:00:00+00:00',2,N'{}' FROM dbo.copilot_cost_work;
-;WITH n AS(SELECT TOP(1000000) ROW_NUMBER() OVER(ORDER BY(SELECT NULL)) n FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+ '2001-01-01T00:00:00+00:00',2,N'{}' FROM dbo.copilot_cost_work;");
+            // Bound each setup transaction independently of the timed queries. Each user has five distinct dates.
+            for (var dayOffset = 0; dayOffset < 400; dayOffset += 80)
+                Sql($@"
 INSERT dbo.copilot_cost_history(run_id,publication_id,observation_date,object_id,observed_at,quality,bundle)
- SELECT @run,NEWID(),DATEADD(day,n%400,CONVERT(date,'20000101')),
- CONVERT(uniqueidentifier,CONVERT(binary(16),1+n%200000)),
- '2001-01-01T00:00:00+00:00',2,N'{""synthetic"":""'+REPLICATE(N'x',480)+N'""}' FROM n;
-UPDATE STATISTICS dbo.copilot_cost_work WITH FULLSCAN;
+ SELECT run_id,NEWID(),DATEADD(day,{dayOffset}+ROW_NUMBER() OVER(ORDER BY object_id)%80,CONVERT(date,'20000101')),object_id,
+ '2001-01-01T00:00:00+00:00',2,N'{{""synthetic"":""'+REPLICATE(N'x',480)+N'""}}' FROM dbo.copilot_cost_work;");
+            Sql(@"UPDATE STATISTICS dbo.copilot_cost_work WITH FULLSCAN;
 UPDATE STATISTICS dbo.copilot_cost_history WITH FULLSCAN;
 UPDATE STATISTICS dbo.users WITH FULLSCAN;");
             timer.Stop();
@@ -672,6 +673,9 @@ UPDATE STATISTICS dbo.users WITH FULLSCAN;");
 WHERE run_id='00000000-0000-0000-0000-000000000010' AND completed=0 AND next_attempt<='20010101'
 ORDER BY next_attempt,attempts,object_id OPTION(RECOMPILE);";
             Measure("ready-dense", ready);
+            Assert.AreEqual(200000L, (await _store.ReadStatusAsync(Ct)).Pending);
+            Assert.AreEqual(1000000, Sql("SELECT COUNT(*) FROM dbo.copilot_cost_history;"));
+            await MeasureSyntheticUserSlice();
             Sql(@"UPDATE dbo.copilot_cost_work SET completed=1;
 UPDATE dbo.copilot_cost_work SET completed=0 WHERE object_id IN(SELECT TOP(500) object_id FROM dbo.copilot_cost_work ORDER BY object_id);");
             Measure("ready-sparse", ready);
@@ -679,13 +683,12 @@ UPDATE dbo.copilot_cost_work SET completed=0 WHERE object_id IN(SELECT TOP(500) 
             Measure("history-90-days", "SELECT COUNT_BIG(*) FROM dbo.copilot_cost_history WHERE observation_date>='20000101' AND observation_date<'20000331' OPTION(RECOMPILE);");
             Measure("coverage-200k", SqlCostCollectorStore.StatusSql.TrimEnd(';') + " OPTION(RECOMPILE);");
             Measure("purge-tenant-dry-run", "EXEC dbo.copilot_cost_purge_preview @BeforeDate='20010101',@BatchSize=1000;");
-            Measure("purge-user-dry-run", "EXEC dbo.copilot_cost_purge_preview @BeforeDate='20010101',@ObjectId='01000000-0000-0000-0000-000000000000',@BatchSize=1000;");
+            Measure("purge-user-dry-run", "EXEC dbo.copilot_cost_purge_preview @BeforeDate='20020101',@ObjectId='00000000-0000-0000-0000-000000000001',@BatchSize=1000;");
             Measure("nullable-link-999", @"
 DECLARE @run uniqueidentifier='00000000-0000-0000-0000-000000000010';
 DECLARE @ids nvarchar(max)=(SELECT N'['+STRING_AGG(CONVERT(nvarchar(max),N'""'+CONVERT(nvarchar(36),object_id)+N'""'),N',')+N']'
  FROM (SELECT TOP(999) object_id FROM dbo.copilot_cost_work) ids);
 " + SqlCostCollectorStore.LinkSql.TrimEnd(';') + " OPTION(RECOMPILE);");
-            Sql(@"SELECT 0;");
             using (var db = new SqlConnection(_database.ConnectionString))
             {
                 db.Open();
@@ -693,8 +696,40 @@ DECLARE @ids nvarchar(max)=(SELECT N'['+STRING_AGG(CONVERT(nvarchar(max),N'""'+C
 WHERE object_id IN(OBJECT_ID('dbo.copilot_cost_work'),OBJECT_ID('dbo.copilot_cost_history'),OBJECT_ID('dbo.copilot_cost_observations'));", db))
                     TestContext.WriteLine("Synthetic retained stores reserved KiB: {0}. Includes indexes; no Graph throughput claim.", cmd.ExecuteScalar());
             }
+            Assert.AreEqual(1000100, Sql("SELECT COUNT(*) FROM dbo.copilot_cost_history;"));
+            Measure("purge-tenant-1000", @"EXEC dbo.copilot_cost_purge_preview @BeforeDate='20010101',
+ @BatchSize=1000,@DryRun=0,@Confirm=N'PURGE COPILOT COST HISTORY';");
+            // One plan capture and five measured calls, each deleting a separate bounded batch.
+            Assert.AreEqual(994100, Sql("SELECT COUNT(*) FROM dbo.copilot_cost_history;"));
+            Assert.AreEqual(194100, Sql("SELECT COUNT(*) FROM dbo.copilot_cost_observations;"));
             Assert.AreEqual(200000, Sql("SELECT COUNT(*) FROM dbo.copilot_cost_work;"));
-            Assert.AreEqual(1000000, Sql("SELECT COUNT(*) FROM dbo.copilot_cost_history;"));
+        }
+
+        private async Task MeasureSyntheticUserSlice()
+        {
+            var documents = new Documents();
+            await documents.WriteAsync("connection", CostConnectionEncoding.Serialize(new CostConnectionState
+            {
+                Generation = "synthetic-scale", AccountId = "synthetic-reader",
+                Cache = Convert.ToBase64String(new byte[] { 1 }), Status = "connected"
+            }), null, Ct);
+            var connection = new CostConnectionService(documents, new Identity(), User1.ToString(), User2.ToString(),
+                "https://contoso.example/copilot-cost/callback",
+                _ => Task.FromResult(new Common.Entities.State.AgentCostTokenProtection("synthetic-runtime-credential", null, CostTokenCacheProtection.Purpose)),
+                publicationFence: _store);
+            using (var http = new HttpClient(new CopilotCostCollectorTests.Handler(request =>
+                CopilotCostCollectorTests.User(request.RequestUri.Segments.Last(), "workIQ", 0.5))))
+            {
+                var collector = new CostCollector(_store, connection, http, _ => throw new AssertFailedException("Unexpected directory read."));
+                var timer = Stopwatch.StartNew();
+                Assert.AreEqual("sliceCompleted", await collector.RunSliceAsync(Ct));
+                timer.Stop();
+                var status = await _store.ReadStatusAsync(Ct);
+                Assert.AreEqual(100L, status.Measured);
+                Assert.AreEqual(199900L, status.Pending);
+                TestContext.WriteLine("One user slice: {0} published in {1} ms, {2} pending. Local SQL; in-memory Graph and state.",
+                    status.Measured, timer.ElapsedMilliseconds, status.Pending);
+            }
         }
 
         private void Measure(string name, string query)
