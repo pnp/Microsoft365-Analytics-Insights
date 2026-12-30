@@ -94,14 +94,12 @@ namespace Tests.UnitTests
                 ResolveCopilotResourceMetadata = false,
                 DaysBeforeNowToDownload = 7
             };
-            var sqlPersistence = new ActivityReportSqlPersistenceManager(new AllowAllFilterConfig(),
-                Common.Entities.UserScope.UserImportScope.Unfiltered, NullLogger.Instance, settings);
+            var sqlPersistence = FakeLoaderClasses.OfflineSqlActivityPersistence.Create(NullLogger.Instance, settings);
             var state = new CopilotAuditBackfillStateStore(new InMemoryKeyValueStore(), true);
             var end = new DateTime(2026, 10, 11, 0, 0, 0, DateTimeKind.Utc);
             await state.CreateAsync(end.AddDays(-days), end, "admin@contoso.com");
             var source = new SyntheticScaleSource(200000, 1000);
-            var livePersistence = new ActivityReportSqlPersistenceManager(new AllowAllFilterConfig(),
-                Common.Entities.UserScope.UserImportScope.Unfiltered, NullLogger.Instance, settings);
+            var livePersistence = FakeLoaderClasses.OfflineSqlActivityPersistence.Create(NullLogger.Instance, settings);
             var liveRows = 0;
             var probe = 0;
             async Task<double> LiveProbeAsync()

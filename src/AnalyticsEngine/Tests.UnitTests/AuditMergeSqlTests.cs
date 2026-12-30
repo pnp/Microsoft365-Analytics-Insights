@@ -32,6 +32,37 @@ namespace Tests.UnitTests
         private static readonly string ConnectionString = new TestsAppConfig().ConnectionStrings.DatabaseConnectionString;
         private const string Site = "https://contoso.sharepoint.com/sites/merge-tests";
 
+        [TestMethod]
+        public async Task CoreMerge_MixedReplayAndNewEvents_KeepTheirOwnUserIds()
+        {
+            var upn = NewUpn();
+            var other = NewUpn();
+            var first = SpEvent(upn, "first.docx", "docx");
+            var second = SpEvent(upn.ToUpperInvariant(), "second.docx", "docx");
+            var third = SpEvent(other, "third.docx", "docx");
+            try
+            {
+                await Merge(first);
+                var firstUserId = Scalar("SELECT user_id FROM dbo.audit_events WHERE id = @id", ("@id", first.Id));
+                Assert.IsNotNull(firstUserId);
+                await Merge(first, second, third);
+                await Merge(third, second, first);
+
+                Assert.AreEqual(firstUserId, Scalar("SELECT user_id FROM dbo.audit_events WHERE id = @id", ("@id", first.Id)));
+                foreach (var e in new[] { second, third })
+                {
+                    Assert.AreEqual(1, Count(@"SELECT COUNT(*) FROM dbo.audit_events a
+JOIN dbo.users u ON u.id = a.user_id WHERE a.id = @id AND u.user_name = @upn",
+                        ("@id", e.Id), ("@upn", e.UserId)));
+                }
+            }
+            finally
+            {
+                DeleteEvents(upn, first.Id, second.Id);
+                DeleteEvents(other, third.Id);
+            }
+        }
+
         #region Lookup values that used to fail the whole batch (A1)
 
         /// <summary>
