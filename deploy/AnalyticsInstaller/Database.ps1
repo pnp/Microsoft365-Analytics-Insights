@@ -79,25 +79,47 @@ SELECT @turn;
     }
     $position = Get-UpgradePosition $Connection $Steps
     Write-Host "  Incremental SQL: $position of $($Steps.Count) already recorded."
+    if ($position -lt $Steps.Count) {
+        Write-Host "  Next unverified migration: $($Steps[$position].Id). An interrupted script may have committed changes."
+    }
     if (!$Apply) {
         Write-Host '  History and schema read. This does not prove DDL permissions or that writers have stopped.'
         return
     }
     while ($position -lt $Steps.Count) {
         $step = $Steps[$position]
-        Write-Host "  Applying $($step.Id) ..."
-        foreach ($batch in [regex]::Split($step.Sql, '(?im)^[ \t]*GO[ \t]*\r?$')) {
-            if ([string]::IsNullOrWhiteSpace($batch)) { continue }
-            $cmd = $Connection.CreateCommand()
-            try {
-                $cmd.CommandText = $batch
-                $cmd.CommandTimeout = 0
-                $null = $cmd.ExecuteNonQuery()
-            } finally { $cmd.Dispose() }
+        $batches = @([regex]::Split($step.Sql, '(?im)^[ \t]*GO[ \t]*\r?$') | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+        $stage = 'starting'
+        # Informational SQL can include an entire server error. Only emit fixed labels.
+        $progress = [SqlInfoMessageEventHandler]{
+            param($sender, $eventArgs)
+            switch -Regex ($eventArgs.Message) {
+                ': building online\.$'  { Write-Host '    Building an index online.' }
+                ': building offline\.$' { Write-Host '    Building an index offline. Keep writers paused.' }
+                default { Write-Host '    SQL progress received; waiting for verification.' }
+            }
         }
-        if ((Get-UpgradePosition $Connection $Steps) -ne ($position + 1)) {
-            throw "Could not verify the history stamp for $($step.Id). Stop and consult the DBA."
-        }
+        $Connection.add_InfoMessage($progress)
+        try {
+            for ($i = 0; $i -lt $batches.Count; $i++) {
+                $stage = "batch $($i + 1) of $($batches.Count)"
+                Write-Host "  Applying $($step.Id): $stage ..."
+                $cmd = $Connection.CreateCommand()
+                try {
+                    $cmd.CommandText = $batches[$i]
+                    $cmd.CommandTimeout = 0
+                    $null = $cmd.ExecuteNonQuery()
+                } finally { $cmd.Dispose() }
+            }
+            $stage = 'verifying the history stamp'
+            if ((Get-UpgradePosition $Connection $Steps) -ne ($position + 1)) { throw 'Unexpected migration position.' }
+        } catch {
+            $cause = $_.Exception
+            while ($cause.InnerException -and $cause -isnot [SqlException]) { $cause = $cause.InnerException }
+            $reason = if ($cause -is [SqlException]) { "SQL error $($cause.Number)" } else { 'Upgrade interrupted' }
+            throw "$reason at $($step.Id) ($stage). Keep writers paused; committed changes are not rolled back. Run TestDatabase with the same approved release. Have the DBA verify the schema and history before rerunning UpgradeDatabase. Never edit migration history."
+        } finally { $Connection.remove_InfoMessage($progress) }
+        Write-Host "  Verified $($step.Id)."
         $position++
     }
     Write-Host '  Release migration stamps verified. Keep writers paused until matching content and settings are verified.'

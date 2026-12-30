@@ -50,8 +50,9 @@ function Read-AnalyticsRelease([string] $Directory, [string] $ExpectedHash, [str
             $Matches[1]
         })
         $manual = @($release.Hashes.Keys | Where-Object { $_ -like '*.manual.sql' })
-        if ($manual.Count -ne $ids.Count -or @($ids | Sort-Object -Unique).Count -ne $ids.Count) {
-            throw 'Manual SQL assets do not match the release migrations. Request a DBA review.'
+        if ($manual.Count -ne $ids.Count -or @($ids | Sort-Object -Unique).Count -ne $ids.Count -or
+            @($ids | Where-Object { "$_.manual.sql" -cnotin $manual }).Count) {
+            throw 'Manual SQL assets do not match the release migrations. The manifest may include historical edits. Use the DBA route; do not edit the manifest.'
         }
         if (!$ids.Count -and $Action -like '*Database') { throw 'No incremental SQL in this release. This is not a database initialiser.' }
         $last = $null
@@ -60,9 +61,12 @@ function Read-AnalyticsRelease([string] $Directory, [string] $ExpectedHash, [str
             $sql = [Text.UTF8Encoding]::new($false, $true).GetString((Read-ReleaseAsset $release $name)).TrimStart([char]0xFEFF)
             $references = @([regex]::Matches($sql, "'([0-9]{15}_\w+)'") |
                 ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+            # A release header can say "Use a maintenance window". Ignore only a leading
+            # block comment for USE; batch separators are still checked in the whole script.
+            $body = $sql -replace '(?s)\A\s*/\*.*?\*/', ''
             if ($references.Count -ne 2 -or $references[1] -cne $id -or ($last -and $references[0] -cne $last) -or
-                $sql -match '(?im)^[ \t]*(?:USE\s|:|!!|GO[ \t]+\S)') {
-                throw "Unsupported script or broken predecessor chain at $id. Use the DBA route."
+                $body -match '(?im)^[ \t]*USE\s' -or $sql -match '(?im)^[ \t]*(?::|!!|GO[ \t]+\S)') {
+                throw "Unsupported script or broken predecessor chain at $id. The manifest may include historical edits. Use the DBA route; do not skip steps."
             }
             if ($release.Hashes.ContainsKey("$id.sizing.sql")) {
                 $null = Read-ReleaseAsset $release "$id.sizing.sql"
@@ -89,6 +93,8 @@ function New-AnalyticsPackage($Release) {
     $buffer = [IO.MemoryStream]::new()
     $output = [ZipArchive]::new($buffer, [ZipArchiveMode]::Create, $true)
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $directories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $parents = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     try {
         foreach ($component in $components) {
             $root = $component.Root
@@ -98,14 +104,31 @@ function New-AnalyticsPackage($Release) {
             try {
                 foreach ($entry in $zip.Entries) {
                     $path = $entry.FullName.Replace('\','/')
-                    if ($path.EndsWith('/')) { continue }
                     if (!$path.StartsWith("$root/", [StringComparison]::Ordinal) -or
                         $path -match '[:\p{C}]|//|[. ](?:/|$)') { throw "Unexpected archive path in $($component.Name)." }
-                    $relative = $path.Substring($root.Length + 1)
+                    $directory = $path.EndsWith('/')
+                    if ($directory -and $entry.Length) { throw "Invalid directory entry in $($component.Name)." }
+                    $relative = $path.Substring($root.Length + 1).TrimEnd('/')
+                    if (!$relative) { continue }
                     $target = $prefix + $relative
-                    if (!$seen.Add($target) -or (!$prefix -and $relative -like 'app_data/jobs/*')) {
+                    if (!$prefix -and $relative -match '^app_data/jobs(/|$)') {
                         throw "Conflicting deployment path in $($component.Name)."
                     }
+                    # Track implicit parents too: a file cannot double as a directory in either entry order.
+                    for ($i = $target.IndexOf('/'); $i -ge 0; $i = $target.IndexOf('/', $i + 1)) {
+                        $parent = $target.Substring(0, $i)
+                        if ($seen.Contains($parent)) { throw "Conflicting deployment path in $($component.Name)." }
+                        $null = $parents.Add($parent)
+                    }
+                    if ($seen.Contains($target) -or $directories.Contains($target)) {
+                        throw "Conflicting deployment path in $($component.Name)."
+                    }
+                    if ($directory) {
+                        $null = $directories.Add($target)
+                        continue
+                    }
+                    if ($parents.Contains($target)) { throw "Conflicting deployment path in $($component.Name)." }
+                    $null = $seen.Add($target)
                     if ($relative -in $component.Files -and !$entry.Length) { throw "Empty $relative in $($component.Name)." }
                     $from = $entry.Open()
                     $destination = $output.CreateEntry($target, [CompressionLevel]::Fastest)
@@ -117,6 +140,9 @@ function New-AnalyticsPackage($Release) {
                     if (!$seen.Contains($prefix + $required)) { throw "Missing $required in $($component.Name)." }
                 }
             } finally { $zip.Dispose(); $source.Dispose() }
+        }
+        foreach ($directory in $directories) {
+            if (!$parents.Contains($directory)) { $null = $output.CreateEntry("$directory/") }
         }
     } finally { $output.Dispose(); $buffer.Dispose() }
     return ,$buffer.ToArray()
