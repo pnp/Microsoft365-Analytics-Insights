@@ -95,3 +95,15 @@ export function isSamePage(url1: string, url2: string): boolean {
     const page = (url: string) => (url || '').split('#')[0];
     return page(url1) === page(url2);
 }
+
+// Keep in step with SPFx NavigationVisits. This is a one-way initial rewrite, not page equality.
+export function isSiteContentsRewrite(from: string, to: string): boolean {
+    const page = from.split('#')[0];
+    return /^[^?]+\/_layouts\/15\/viewlsts\.aspx$/i.test(page) && to.split('#')[0] === page + '?view=14';
+}
+
+// A late script can miss currententrychange. A replace keeps the original history slot; a push does not.
+export function isOriginalHistoryEntry(): boolean {
+    const key = window.navigation?.activation?.entry.key;
+    return !!key && key === window.navigation.currentEntry?.key;
+}

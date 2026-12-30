@@ -1,6 +1,6 @@
 import { AppInsightsWrapper } from "./AppInsightsWrapper";
 import { GetLastPageStatsVal, SetLastPageStatsVal } from "./Cookies";
-import { getSPRequestDurationFromScripts, isSamePage } from "./DataFunctions";
+import { getSPRequestDurationFromScripts, isOriginalHistoryEntry, isSamePage, isSiteContentsRewrite } from "./DataFunctions";
 import { debug, error, log, warn } from "./Logger";
 import TimeMe from 'timeme.js'
 import { PagePropertyManager } from "./PageProps/PagePropertyManager";
@@ -135,13 +135,18 @@ export class PageViewTracker {
         return true;
     }
 
-    observeCurrentPage(boundary?: 'navigation' | 'registration'): boolean {
+    observeCurrentPage(boundary?: 'navigation' | 'registration', replaced = false): boolean {
         if (this.suspended) return false;
         const url = document.URL;
         const tracked = isOnTrackedSite(url, window._o365AnalyticsInfo);
-        this._ai.discardPendingClicksUnlessOn(tracked ? url : null);
-
         const visit = this.visibleVisit;
+        if (tracked && visit && visit !== this.acceptedVisit && isSiteContentsRewrite(visit.url, url) &&
+            !(this.acceptedVisit && isSamePage(this.acceptedVisit.url, url)) &&
+            (replaced || (!boundary && visit.atStartup && isOriginalHistoryEntry()))) {
+            this._ai.movePendingClicks(visit.url, url);
+            visit.url = url;
+        }
+        this._ai.discardPendingClicksUnlessOn(tracked ? url : null);
         if (!visit && !tracked) return false;
         const now = TimeMe.getTimeOnCurrentPageInMilliseconds() ?? 0; // Not started until the tab is visible.
         // With an actual URL-change notification we know when the previous page ended. If a

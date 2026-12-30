@@ -1,7 +1,7 @@
 import type { PageContext } from '@microsoft/sp-page-context';
 
 export interface INavigationVisit {
-  readonly url: string;
+  url: string;
   readonly site: string;
   reported: boolean;
   pageContext?: IModernPageContext;
@@ -17,6 +17,11 @@ export interface IModernPageContext {
   listItemId?: number;
 }
 
+// Keep in step with the separately deployed AITracker.js. Never ignore arbitrary query changes.
+function isSiteContentsRewrite(from: string, to: string): boolean {
+  return /^[^?]+\/_layouts\/15\/viewlsts\.aspx$/i.test(from) && to === from + '?view=14';
+}
+
 // Shared by this document's configured customizers, not by tabs or full page loads.
 export class NavigationVisits {
   private visit?: INavigationVisit;
@@ -24,19 +29,36 @@ export class NavigationVisits {
 
   public constructor(private readonly page: Window, private readonly sites: string[]) {
     this.documentUrl = page.performance?.getEntriesByType?.('navigation')[0]?.name?.split('#')[0];
-    this.observeLocation();
+    const navigation = (page as Window & { navigation?: EventTarget & {
+      activation?: { entry: { key: string } }; currentEntry?: { key: string }
+    } }).navigation;
+    // If the replacement preceded onInit, it kept the activating history entry's key.
+    const key = navigation?.activation?.entry.key;
+    this.observeLocation(!!key && key === navigation?.currentEntry?.key);
     // A detour and return (including history.back()) can both precede the next SPFx event.
-    // Only invalidate here. SharePoint's navigatedEvent supplies the context for a report.
-    const navigation = (page as Window & { navigation?: EventTarget }).navigation;
-    if (navigation?.addEventListener) navigation.addEventListener('currententrychange', () => this.observeLocation());
+    // Never report here. SharePoint's navigatedEvent supplies the context for a report.
+    if (navigation?.addEventListener) navigation.addEventListener('currententrychange',
+      event => this.observeLocation((event as Event & { navigationType?: string }).navigationType === 'replace'));
     else page.addEventListener('popstate', () => this.observeLocation());
   }
 
-  public observeLocation(): string {
+  public observeLocation(replaced = false): string {
     const url = this.page.location.href.split('#')[0];
+    const visit = this.visit;
+    // AITracker publishes modernPageNav after its document view, before our delayed replay can run.
+    const replacingPending = replaced && !visit?.reported &&
+      (!visit || !this.documentUrl || typeof (this.page as Window & { modernPageNav?: unknown }).modernPageNav !== 'function');
     // Once the document visit ends, returning to its URL cannot restore its title or load time.
-    if (url !== this.documentUrl) this.documentUrl = undefined;
-    if (this.visit && this.visit.url !== url) this.visit = undefined;
+    if (this.documentUrl && url !== this.documentUrl) {
+      this.documentUrl = replacingPending && isSiteContentsRewrite(this.documentUrl, url) ? url : undefined;
+    }
+    if (visit && visit.url !== url) {
+      if (replacingPending && isSiteContentsRewrite(visit.url, url)) {
+        // Keep the pending timer's visit identity and its already verified snapshot.
+        visit.url = url;
+        if (visit.pageContext) visit.pageContext = { ...visit.pageContext, url };
+      } else this.visit = undefined;
+    }
     return url;
   }
 

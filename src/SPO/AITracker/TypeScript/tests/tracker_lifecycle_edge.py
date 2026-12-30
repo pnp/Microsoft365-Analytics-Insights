@@ -226,6 +226,21 @@ class TrackerLifecycle(unittest.TestCase):
         }""", self.server.fixture_receiver)
         return page, gate
 
+    def test_site_contents_replaced_before_tracker_download(self):
+        page = self.tab("/_layouts/15/viewlsts.aspx", load=False)
+        page.evaluate("history.replaceState(null, '', '?view=14')")
+        page.evaluate("loadTracker()")
+        views = wait_for(lambda: self.items("PageviewData"), "Site contents did not send its initial view")
+        data = views[0][1]["data"]["baseData"]
+        self.assertEqual(data["url"], page.url)
+        self.assertGreater(float(data["properties"]["pageLoad"]), 0)
+        page.evaluate("modernPageNav(site, 'Contoso', site)")
+        page.evaluate("document.querySelector('a').click()")
+        page.close()
+        clicks = wait_for(lambda: self.items("EventData", "LinkClick"), "Site contents click did not arrive")
+        self.assertEqual(len(self.items("PageviewData")), 1)
+        self.assertEqual(clicks[0][1]["data"]["baseData"]["properties"]["pageRequestId"], data["properties"]["pageRequestId"])
+
     def test_hard_load_leaves_after_50ms(self):
         page, gate = self.gated_tab("/short")
         # Keep the document's native Navigation Timing. Advance the renderer's timers to 50 ms,
