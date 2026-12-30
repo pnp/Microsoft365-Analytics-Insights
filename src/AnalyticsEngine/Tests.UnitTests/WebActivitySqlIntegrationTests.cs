@@ -511,9 +511,67 @@ namespace Tests.UnitTests
         public void Journeys_TransitionsUsesHashJoinsForEndpointTitles()
         {
             StringAssert.Contains(WebActivitySql.Transitions,
-                "LEFT HASH JOIN Titles AS ft ON ft.url_id = s.FromUrlId");
+                "LEFT HASH JOIN #journey_pages AS ft ON ft.url_id = s.FromUrlId");
             StringAssert.Contains(WebActivitySql.Transitions,
-                "LEFT HASH JOIN Titles AS tt ON tt.url_id = s.ToUrlId");
+                "LEFT HASH JOIN #journey_pages AS tt ON tt.url_id = s.ToUrlId");
+        }
+
+        [TestMethod]
+        public async Task Journeys_TopStepUsesAllOutgoingStepsAndTheLatestTitlesInScope()
+        {
+            var week = WebActivityQuery.Create(7, new DateTime(2021, 1, 7, 12, 0, 0, DateTimeKind.Utc), top: 1);
+            int adaId;
+            using (var db = new AnalyticsEntitiesContext(ConnectionString, true, false))
+            {
+                var ada = db.users.Single(u => u.UserPrincipalName == "ada@contoso.com");
+                adaId = ada.ID;
+                var grace = db.users.Single(u => u.UserPrincipalName == "grace@contoso.com");
+                var home = db.urls.Find(_homeUrlId);
+                var news = db.urls.Find(_newsUrlId);
+                var homeTitle = db.page_titles.Find(Titles[_homeUrlId].ID);
+                var newsTitle = db.page_titles.Find(Titles[_newsUrlId].ID);
+                var renamed = db.page_titles.Find(Titles[_greekUrlId].ID);
+
+                void View(UserSession visit, Url page, DateTime when, PageTitle title = null)
+                {
+                    db.hits.Add(new Hit
+                    {
+                        session = visit, url = page, hit_timestamp = when, page_title = title, page_request_id = Guid.NewGuid(),
+                    });
+                    db.SaveChanges(); // Fix the id order when timestamps tie.
+                }
+
+                var day = week.FromUtc;
+                var first = NewSession(db, ada, "s-steps-first");
+                View(first, home, day, homeTitle);
+                View(first, news, day);
+                var second = NewSession(db, ada, "s-steps-second");
+                View(second, home, day.AddHours(1));
+                View(second, db.urls.Find(_policyUrlId), day.AddHours(2));
+                var third = NewSession(db, grace, "s-steps-third");
+                View(third, home, day.AddHours(3));
+                View(third, news, day.AddHours(4), newsTitle);
+                View(null, home, day.AddHours(5), renamed);
+                View(null, news, day.AddHours(6));
+                View(first, home, week.ToExclusiveUtc, newsTitle);
+            }
+
+            var store = NewStore();
+            var all = (await store.GetJourneysAsync(week)).Transitions.Single();
+            Assert.AreEqual(2, all.Count, "A pair of views without a visit is not a step.");
+            Assert.AreEqual(2, all.People);
+            Assert.AreEqual(200.0 / 3, all.SharePct, 1e-9, "The other destination still counts outside TOP.");
+            Assert.AreEqual(GreekTitle, all.FromTitle, "A later view without a visit can still supply a title.");
+            Assert.AreEqual("Contoso news", all.ToTitle);
+
+            var adaOnly = week.WithUserScope(ReportUserScope.ForUsers(new[] { adaId }));
+            var scoped = (await store.GetJourneysAsync(adaOnly)).Transitions.Single();
+            Assert.AreEqual(HomeUrl, scoped.FromUrl);
+            Assert.AreEqual(NewsUrl, scoped.ToUrl, "Equal counts break on destination id.");
+            Assert.AreEqual(1, scoped.People);
+            Assert.AreEqual(50.0, scoped.SharePct, 1e-9);
+            Assert.AreEqual("Contoso intranet - Home", scoped.FromTitle);
+            Assert.AreEqual(NewsUrl, scoped.ToTitle, "Only the excluded visit supplied a title for News.");
         }
 
         [TestMethod]

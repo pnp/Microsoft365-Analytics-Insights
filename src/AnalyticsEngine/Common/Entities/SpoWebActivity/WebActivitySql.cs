@@ -1167,48 +1167,59 @@ OPTION (RECOMPILE);";
         /// <c>People</c> (#844) is the people who took the step, counted from the visits it was taken in, joined after
         /// the steps are found (<see cref="PeopleOfHits"/>).
         /// </para>
-        /// Both endpoint-title joins use hash joins so SQL Server resolves the date-bounded title set once
-        /// instead of repeating URL lookups for the many transition pairs in a large reporting window.
+        /// Read and order the scoped hits once (#1131). Even a refresh, a last hit or a hit without a
+        /// visit can supply a title, so keep the hit but give it no destination. Counting non-null
+        /// destinations per page gives the share denominator before TOP, without spooling every pair
+        /// with both URLs and titles. Only the ranked pairs need those labels.
         /// </remarks>
         public const string Transitions = @"
+SET NOCOUNT ON;
 WITH" + HitWindowCte + @",
 Ordered AS (
-    SELECT h.session_id, h.url_id,
+    SELECT h.session_id, h.url_id, h.hit_timestamp, h.page_title_id,
            LEAD(h.url_id) OVER (PARTITION BY h.session_id ORDER BY h.hit_timestamp ASC, h.id ASC) AS NextUrlId
     FROM H AS h
-    WHERE h.session_id IS NOT NULL
-),
-Steps AS (
-    SELECT o.url_id AS FromUrlId, o.NextUrlId AS ToUrlId, COUNT_BIG(*) AS Count,
-           " + PeopleOfHits + @"
-    FROM Ordered AS o
-    LEFT JOIN dbo.sessions AS s ON s.id = o.session_id
-    WHERE o.NextUrlId IS NOT NULL AND o.NextUrlId <> o.url_id
-    GROUP BY o.url_id, o.NextUrlId
-),
-Titles AS (
-    SELECT h.url_id, " + LatestTitleId + @" AS TitleId
-    FROM H AS h
-    GROUP BY h.url_id
 )
-SELECT TOP (@top)
+SELECT o.session_id, o.url_id, o.hit_timestamp, o.page_title_id,
+       CASE WHEN o.session_id IS NOT NULL AND o.NextUrlId <> o.url_id THEN o.NextUrlId END AS ToUrlId
+INTO #journey_hits
+FROM Ordered AS o
+OPTION (RECOMPILE);
+
+SELECT h.url_id, " + LatestTitleId + @" AS TitleId, COUNT_BIG(h.ToUrlId) AS Outgoing
+INTO #journey_pages
+FROM #journey_hits AS h
+GROUP BY h.url_id
+OPTION (RECOMPILE);
+
+WITH TopSteps AS (
+    SELECT TOP (@top) o.url_id AS FromUrlId, o.ToUrlId, COUNT_BIG(*) AS Count,
+           " + PeopleOfHits + @"
+    FROM #journey_hits AS o
+    LEFT JOIN dbo.sessions AS s ON s.id = o.session_id
+    WHERE o.ToUrlId IS NOT NULL
+    GROUP BY o.url_id, o.ToUrlId
+    ORDER BY Count DESC, FromUrlId ASC, ToUrlId ASC
+)
+SELECT
        CAST(ISNULL(fpt.title, fu.full_url) AS nvarchar(300)) AS FromTitle,
        CAST(fu.full_url AS nvarchar(850))                    AS FromUrl,
        CAST(ISNULL(tpt.title, tu.full_url) AS nvarchar(300)) AS ToTitle,
        CAST(tu.full_url AS nvarchar(850))                    AS ToUrl,
        s.Count,
-       CAST(s.Count AS float) * 100.0
-           / NULLIF(SUM(s.Count) OVER (PARTITION BY s.FromUrlId), 0) AS SharePct,
+       CAST(s.Count AS float) * 100.0 / NULLIF(ft.Outgoing, 0) AS SharePct,
        s.People
-FROM Steps AS s
+FROM TopSteps AS s
 INNER JOIN dbo.urls AS fu ON fu.id = s.FromUrlId
 INNER JOIN dbo.urls AS tu ON tu.id = s.ToUrlId
-LEFT HASH JOIN Titles AS ft ON ft.url_id = s.FromUrlId
-LEFT HASH JOIN Titles AS tt ON tt.url_id = s.ToUrlId
+LEFT HASH JOIN #journey_pages AS ft ON ft.url_id = s.FromUrlId
+LEFT HASH JOIN #journey_pages AS tt ON tt.url_id = s.ToUrlId
 LEFT JOIN dbo.page_titles AS fpt ON fpt.id = ft.TitleId
 LEFT JOIN dbo.page_titles AS tpt ON tpt.id = tt.TitleId
 ORDER BY s.Count DESC, s.FromUrlId ASC, s.ToUrlId ASC
-OPTION (RECOMPILE);";
+OPTION (RECOMPILE);
+DROP TABLE #journey_pages;
+DROP TABLE #journey_hits;";
 
         /// <summary>
         /// Whole-visit flows: where a visit STARTED and where it ended, as a pair, for the Sankey.
