@@ -66,6 +66,41 @@ ALTER ROLE db_datawriter ADD MEMBER contoso_runtime;");
 
         private static AnalyticsEntitiesContext NewContext() => new AnalyticsEntitiesContext(_database.ConnectionString, true, false);
 
+        [TestMethod]
+        public async Task GetOrCreateTeam_PropagatesTheLookupFailureWithoutAnAggregateWrapper()
+        {
+            using (var db = NewContext())
+            {
+                var lookup = new TeamsAndCallsDBLookupManager(db);
+                var failure = new TeamLookupFailure(db);
+                DbInterception.Add(failure);
+                try
+                {
+                    var error = await Assert.ThrowsExceptionAsync<System.Data.Entity.Core.EntityCommandExecutionException>(
+                        () => lookup.GetOrCreateTeam("contoso-failure", "Contoso"));
+                    Assert.AreSame(failure.Error, error.InnerException);
+                }
+                finally
+                {
+                    DbInterception.Remove(failure);
+                }
+            }
+        }
+
+        private sealed class TeamLookupFailure : DbCommandInterceptor
+        {
+            private readonly AnalyticsEntitiesContext _db;
+            public readonly Exception Error = new InvalidOperationException("Synthetic Team lookup failure.");
+
+            public TeamLookupFailure(AnalyticsEntitiesContext db) { _db = db; }
+
+            public override void ReaderExecuting(DbCommand command, DbCommandInterceptionContext<DbDataReader> interceptionContext)
+            {
+                if (interceptionContext.DbContexts.Contains(_db) && IsSelectFrom(command.CommandText, "teams"))
+                    throw Error;
+            }
+        }
+
         #region A channel read again after Graph rejected its delta token (R8-4)
 
         private static readonly DateTimeOffset LastWeek = DateTimeOffset.UtcNow.AddDays(-7);

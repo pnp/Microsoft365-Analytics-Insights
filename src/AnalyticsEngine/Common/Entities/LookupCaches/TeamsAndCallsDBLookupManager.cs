@@ -48,13 +48,13 @@ namespace Common.Entities
 
 
             // Object in cache? Create new if not in cache or DB
-            TeamDefinition lookup = _teamsCache.GetOrCreateNewResource(teamId,
+            TeamDefinition lookup = await _teamsCache.GetOrCreateNewResource(teamId,
                 new TeamDefinition()
                 {
                     Name = StringUtils.EnsureMaxLength(name, 100),
                     GraphID = teamId,
                     FirstDiscovered = DateTime.Now
-                }).Result;
+                });
 
             if (!lookup.IsSavedToDB)
             {
