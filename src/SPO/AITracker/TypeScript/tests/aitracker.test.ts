@@ -44,6 +44,7 @@ const CONNECTION_STRING_HASH = btoa('InstrumentationKey=00000000-0000-0000-0000-
 
 // On modern pages the SPFx extension of each tracked site collection registers it in the page (window._o365AnalyticsInfo)
 const SITE_URL = 'https://contoso.sharepoint.com/sites/test';
+const CONTENTS = SITE_URL + '/_layouts/15/viewlsts.aspx';
 const OTHER_SITE_URL = 'https://contoso.sharepoint.com/sites/other';
 const OTHER_PAGE_URL = OTHER_SITE_URL + '/SitePages/News.aspx';
 const UNTRACKED_SITE_URL = 'https://contoso.sharepoint.com/sites/untracked';
@@ -202,6 +203,81 @@ describe('AITracker page bootstrap', () => {
         expect(eventsNamed(ai, 'LinkClick').length).toBe(0);
     });
 
+    test('Site contents replacing its initial URL keeps the load, early click and active time on one request', async () => {
+        readyState = 'interactive';
+        historyChanges = new EventTarget();
+        window._o365AnalyticsInfo = { siteUrls: [SITE_URL], visits: { isOriginalDocumentVisit: () => true } };
+        navigationEntries[0].name = CONTENTS;
+        setUrl(CONTENTS);
+        document.title = 'Site contents';
+        loadTrackerCopy();
+        mousedownOnLink('Before replace');
+        setUrl(CONTENTS + '?view=14');
+        historyChanges.dispatchEvent(Object.assign(new Event('currententrychange'), { navigationType: 'replace' }));
+        mockSecondsOnPage = 15;
+        readyState = 'complete';
+        window.dispatchEvent(new Event('load'));
+        await settle();
+
+        const ai = mockAiInstances[0];
+        expect(ai.trackPageView).toHaveBeenCalledTimes(1);
+        expect(ai.trackPageView.mock.calls[0][0]).toMatchObject({
+            uri: document.URL, name: 'Site contents', properties: { pageLoad: 1500 }
+        });
+        expect(window.modernPageNav(SITE_URL, 'Test', SITE_URL)).toBe(true);
+        expect(ai.trackPageView).toHaveBeenCalledTimes(1);
+        const pageRequestId = pageRequestIdOf(ai, 0);
+        expect(eventsNamed(ai, 'LinkClick').map((e: any) => e.properties.pageRequestId)).toEqual([pageRequestId]);
+        setUrl(PAGE_URL);
+        expect(window.modernPageNav(SITE_URL, 'Test', SITE_URL)).toBe(true);
+        expect(eventsNamed(ai, 'PAGE_EXIT').map((e: any) => e.properties)).toEqual([
+            expect.objectContaining({ pageRequestId, url: CONTENTS + '?view=14', activeTime: 15 })
+        ]);
+        expect(pageRequestIdOf(ai, 1)).not.toBe(pageRequestId);
+    });
+
+    test.each([true, false])('a late Site contents script recognizes replacement of the original history entry (modern: %s)', async modern => {
+        navigationEntries[0].name = CONTENTS;
+        setUrl(CONTENTS + '?view=14');
+        historyChanges = Object.assign(new EventTarget(), { activation: { entry: { key: 'initial' } }, currentEntry: { key: 'initial' } });
+        if (modern) window._o365AnalyticsInfo = { siteUrls: [SITE_URL], visits: {
+            isOriginalDocumentVisit: () => true, currentPageContext: () => undefined
+        } };
+        loadTrackerCopy();
+        await settle();
+        const ai = mockAiInstances[0];
+        expect(ai.trackPageView).toHaveBeenCalledTimes(1);
+        expect(ai.trackPageView.mock.calls[0][0]).toMatchObject({ uri: document.URL, properties: { pageLoad: 1500, siteUrl: SITE_URL } });
+    });
+
+    test.each([
+        [CONTENTS, CONTENTS + '?view=14', 'push'],
+        [CONTENTS, CONTENTS + '?view=14', 'traverse'],
+        [CONTENTS, CONTENTS + '?view=14&q=next', 'replace'],
+        [CONTENTS, CONTENTS.replace(SITE_URL, OTHER_SITE_URL) + '?view=14', 'replace'],
+        [SITE_URL + '/_layouts/15/search.aspx?q=one', SITE_URL + '/_layouts/15/search.aspx?q=two', 'replace'],
+        [SITE_URL + '/Lists/Tasks/DispForm.aspx?ID=1', SITE_URL + '/Lists/Tasks/DispForm.aspx?ID=2', 'replace']
+    ])('does not lend the document view or clicks from %s to %s (%s)', async (from, to, navigationType) => {
+        readyState = 'interactive';
+        historyChanges = new EventTarget();
+        sitesTrackedInPage(SITE_URL, OTHER_SITE_URL);
+        navigationEntries[0].name = from;
+        setUrl(from);
+        loadTrackerCopy();
+        mousedownOnLink('Source');
+        setUrl(to);
+        historyChanges.dispatchEvent(Object.assign(new Event('currententrychange'), { navigationType }));
+        readyState = 'complete';
+        window.dispatchEvent(new Event('load'));
+        await settle();
+        const ai = mockAiInstances[0];
+        expect(ai.trackPageView).not.toHaveBeenCalled();
+        const site = to.startsWith(OTHER_SITE_URL) ? OTHER_SITE_URL : SITE_URL;
+        expect(window.modernPageNav(site, 'Destination', site)).toBe(true);
+        expect(ai.trackPageView.mock.calls[0][0]).toMatchObject({ uri: to, properties: { pageLoad: 0 } });
+        expect(eventsNamed(ai, 'LinkClick')).toHaveLength(0);
+    });
+
     test('returning to the document URL before the first view does not revive the original load or an intervening title', async () => {
         readyState = 'interactive';
         historyChanges = new EventTarget();
@@ -297,6 +373,57 @@ describe('AITracker page bootstrap', () => {
             jest.advanceTimersByTime(0);
             return mockAiInstances[0];
         }
+
+        test('a Site contents replacement after the first view keeps clicks and time on the original request', () => {
+            setUrl(CONTENTS);
+            navigationEntries[0].name = CONTENTS;
+            const ai = startModern();
+            const pageRequestId = pageRequestIdOf(ai, 0);
+            jest.advanceTimersByTime(1000);
+            setUrl(CONTENTS + '?view=14');
+            historyChanges!.dispatchEvent(Object.assign(new Event('currententrychange'), { navigationType: 'replace' }));
+            mousedownOnLink('After replace');
+            jest.advanceTimersByTime(2000);
+            expect(eventsNamed(ai, 'LinkClick').map(e => e.properties.pageRequestId)).toEqual([pageRequestId]);
+            report();
+            expect(ai.trackPageView).toHaveBeenCalledTimes(1);
+            expect(eventsNamed(ai, 'PAGE_EXIT')).toHaveLength(0);
+            navigate(destination);
+            report();
+            expect(eventsNamed(ai, 'PAGE_EXIT').map(e => e.properties)).toEqual([
+                expect.objectContaining({ pageRequestId, url: CONTENTS, activeTime: 3 })
+            ]);
+        });
+
+        test.each(['push', 'traverse'])('a %s to the qualified Site contents URL waits for its own request', navigationType => {
+            setUrl(CONTENTS);
+            navigationEntries[0].name = CONTENTS;
+            const ai = startModern();
+            setUrl(CONTENTS + '?view=14');
+            historyChanges!.dispatchEvent(Object.assign(new Event('currententrychange'), { navigationType }));
+            mousedownOnLink('New visit');
+            expect(eventsNamed(ai, 'LinkClick')).toHaveLength(0);
+            report();
+            expect(ai.trackPageView).toHaveBeenCalledTimes(2);
+            expect(eventsNamed(ai, 'LinkClick').map(e => e.properties.pageRequestId)).toEqual([pageRequestIdOf(ai, 1)]);
+        });
+
+        test('a Site contents rewrite back to the accepted URL resumes that request, not the detour', () => {
+            const url = CONTENTS + '?view=14';
+            setUrl(url);
+            navigationEntries[0].name = url;
+            const ai = startModern();
+            jest.advanceTimersByTime(1000);
+            navigate(CONTENTS);
+            jest.advanceTimersByTime(3000);
+            setUrl(url);
+            historyChanges!.dispatchEvent(Object.assign(new Event('currententrychange'), { navigationType: 'replace' }));
+            report();
+            jest.advanceTimersByTime(2000);
+            window.dispatchEvent(new Event('pagehide'));
+            expect(ai.trackPageView).toHaveBeenCalledTimes(1);
+            expect(saved()).toMatchObject({ pageRequestId: pageRequestIdOf(ai, 0), secondsOnPage: 3 });
+        });
 
         test.each([
             ['currententrychange', 1000, 2.5, 2.2], ['popstate', 1000, 2.5, 2.2],

@@ -149,6 +149,10 @@ export class AppInsightsWrapper {
         }
     }
 
+    movePendingClicks(from: string, to: string): void {
+        if (this.pendingClicks && isSamePage(this.pendingClicks.pageUrl, from)) this.pendingClicks.pageUrl = to;
+    }
+
     // An unreported visit ends if the browser leaves its page or its site is no longer registered.
     // A later visit to the same URL must not inherit those clicks.
     discardPendingClicksUnlessOn(pageUrl: string | null): void {

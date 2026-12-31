@@ -3,7 +3,7 @@ import { createTrackerTelemetry, TrackerTelemetry } from './TrackerTelemetry';
 
 import { AppInsightsWrapper } from './AppInsightsWrapper';
 import { debug, error, log, warn } from './Logger';
-import { isSamePage, linkLabel, uuidv4 } from './DataFunctions';
+import { isOriginalHistoryEntry, isSamePage, isSiteContentsRewrite, linkLabel, uuidv4 } from './DataFunctions';
 import { CleanCookies, GetSessionCookieVal, RemoveRetiredCookies, SetSessionCookieVal } from './Cookies';
 import { PageViewTracker } from './PageViewTracker';
 import { SpoPagePropertyManager } from './PageProps/SpoImplementation/SpoPagePropertyManager';
@@ -78,9 +78,9 @@ function initPageControls() {
     // the time spent there is no tracked page's time on page. Classic pages have no such navigations: every one loads a new page.
     if (modern) {
         window.setInterval(() => pageTracker?.observeCurrentPage(), TRACKED_SITE_CHECK_MS);
-        const navigated = () => pageTracker?.observeCurrentPage('navigation');
-        if (window.navigation?.addEventListener) window.navigation.addEventListener('currententrychange', navigated);
-        else window.addEventListener('popstate', navigated);
+        if (window.navigation?.addEventListener) window.navigation.addEventListener('currententrychange',
+            event => pageTracker?.observeCurrentPage('navigation', event.navigationType === 'replace'));
+        else window.addEventListener('popstate', () => pageTracker?.observeCurrentPage('navigation'));
         window._o365AnalyticsInfo!.siteRegistrationChanged = site => {
             if (isUrlInSite(document.URL, site)) pageTracker?.observeCurrentPage('registration');
         };
@@ -205,11 +205,14 @@ function trackLoadedPage(): void {
 
 function documentWasLoadedForCurrentUrl(): boolean {
     // The configured extension may have seen the document visit end before this script downloaded.
-    if (window._o365AnalyticsInfo?.visits?.isOriginalDocumentVisit?.() === false) return false;
+    const original = window._o365AnalyticsInfo?.visits?.isOriginalDocumentVisit?.();
+    if (original === false) return false;
     const navEntries = window.performance && window.performance.getEntriesByType ?
         window.performance.getEntriesByType('navigation') : [];
     if (!navEntries[0]?.name) return !window._o365AnalyticsInfo; // Classic pages only navigate by loading a document.
-    return isSamePage(navEntries[0].name, document.URL);
+    const loaded = navEntries[0].name;
+    return isSamePage(loaded, document.URL) ||
+        (isSiteContentsRewrite(loaded, document.URL) && (original === true || isOriginalHistoryEntry()));
 }
 
 // Called by the SPFx extension when SharePoint navigates to another page without reloading

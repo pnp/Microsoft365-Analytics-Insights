@@ -16,6 +16,7 @@ describe('delayed SharePoint navigation reports', () => {
   const b = window.location.origin + '/sites/one-more';
   const home = '/SitePages/Home.aspx';
   const form = '/Lists/Tasks/DispForm.aspx';
+  const contents = '/_layouts/15/viewlsts.aspx';
   const listeners = new Map<TestCustomizer, () => void>();
   const navigatedEvent = {
     add: (owner: TestCustomizer, callback: () => void): void => { listeners.set(owner, callback.bind(owner)); },
@@ -68,6 +69,7 @@ describe('delayed SharePoint navigation reports', () => {
     listeners.clear();
     delete (window as { modernPageNav?: unknown }).modernPageNav;
     delete (window as { navigation?: EventTarget }).navigation;
+    delete (window.performance as { getEntriesByType?: unknown }).getEntriesByType;
     jest.useRealTimers();
   });
 
@@ -611,6 +613,81 @@ describe('delayed SharePoint navigation reports', () => {
     expect(nav).not.toHaveBeenCalled();
   });
 
+  it('keeps the pending Site contents navigation and original deadline across its initial replace', async () => {
+    const historyChanges = new EventTarget();
+    Object.defineProperty(window, 'navigation', { configurable: true, value: historyChanges });
+    const context = pageContext(a, 'Home');
+    const owner = await install(context);
+    show(a + contents);
+    Object.assign(context, pageContext(a, 'Contents'));
+    fire(owner);
+    jest.advanceTimersByTime(1000);
+    window.history.replaceState({}, '', '?view=14');
+    historyChanges.dispatchEvent(Object.assign(new Event('currententrychange'), { navigationType: 'replace' }));
+    const visits = window._o365AnalyticsInfo.visits;
+    expect(visits?.isOriginalDocumentVisit()).toBe(false);
+    expect(visits?.currentPageContext()).toMatchObject({ url: a + contents + '?view=14', webTitle: 'Contents' });
+    jest.advanceTimersByTime(1000);
+    expect(nav).toHaveBeenCalledTimes(1);
+    fire(owner);
+    jest.advanceTimersByTime(2000);
+    expect(nav).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('only retargets an original Site contents document before standalone delivery (pending: %s)', async pending => {
+    const historyChanges = new EventTarget();
+    Object.defineProperty(window, 'navigation', { configurable: true, value: historyChanges });
+    Object.defineProperty(window.performance, 'getEntriesByType', { configurable: true, value: () => [{ name: a + contents }] });
+    show(a + contents);
+    if (pending) {
+      delete (window as { modernPageNav?: unknown }).modernPageNav;
+      (SPComponentLoader.loadScript as jest.Mock).mockResolvedValueOnce(undefined);
+    }
+    fire(await install(pageContext(a, 'Contents')));
+    window.history.replaceState({}, '', '?view=14');
+    historyChanges.dispatchEvent(Object.assign(new Event('currententrychange'), { navigationType: 'replace' }));
+    const visits = window._o365AnalyticsInfo.visits;
+    expect(visits?.isOriginalDocumentVisit()).toBe(pending);
+    expect(visits?.currentPageContext()?.url).toBe(pending ? location.href : undefined);
+    if (!pending) {
+      jest.advanceTimersByTime(2000);
+      expect(nav).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['initial', 'pushed'])('checks the history slot when Site contents rewrote its URL before onInit (%s)', async key => {
+    const navigation = Object.assign(new EventTarget(), { activation: { entry: { key: 'initial' } }, currentEntry: { key } });
+    Object.defineProperty(window, 'navigation', { configurable: true, value: navigation });
+    Object.defineProperty(window.performance, 'getEntriesByType', { configurable: true, value: () => [{ name: a + contents }] });
+    show(a + contents + '?view=14');
+    await install(pageContext(a, 'Contents'));
+    expect(window._o365AnalyticsInfo.visits?.isOriginalDocumentVisit()).toBe(key === 'initial');
+  });
+
+  it.each([
+    [a + contents, a + contents + '?view=14', 'push'],
+    [a + contents, a + contents + '?view=14', 'traverse'],
+    [a + contents, a + contents + '?view=14&ID=2', 'replace'],
+    [a + contents, b + contents + '?view=14', 'replace'],
+    [a + '/_layouts/15/search.aspx?q=one', a + '/_layouts/15/search.aspx?q=two', 'replace'],
+    [a + form + '?ID=1', a + form + '?ID=2', 'replace']
+  ])('invalidates a pending visit from %s to %s (%s)', async (from, to, navigationType) => {
+    const historyChanges = new EventTarget();
+    Object.defineProperty(window, 'navigation', { configurable: true, value: historyChanges });
+    Object.defineProperty(window.performance, 'getEntriesByType', { configurable: true, value: () => [{ name: from }] });
+    delete (window as { modernPageNav?: unknown }).modernPageNav;
+    (SPComponentLoader.loadScript as jest.Mock).mockResolvedValueOnce(undefined);
+    show(from);
+    fire(await install(pageContext(a, 'Source')));
+    show(to);
+    historyChanges.dispatchEvent(Object.assign(new Event('currententrychange'), { navigationType }));
+    expect(window._o365AnalyticsInfo.visits?.isOriginalDocumentVisit()).toBe(false);
+    expect(window._o365AnalyticsInfo.visits?.currentPageContext()).toBeUndefined();
+    Object.assign(window, { modernPageNav: nav });
+    jest.advanceTimersByTime(2000);
+    expect(nav).not.toHaveBeenCalled();
+  });
+
   it('does not revive a timer after a browser-observed detour before SharePoint reports the return', async () => {
     const historyChanges = new EventTarget();
     Object.defineProperty(window, 'navigation', { configurable: true, value: historyChanges });
@@ -628,6 +705,5 @@ describe('delayed SharePoint navigation reports', () => {
     fire(owner);
     jest.advanceTimersByTime(2000);
     expect(nav).toHaveBeenCalledTimes(1);
-    delete (window.performance as { getEntriesByType?: unknown }).getEntriesByType;
   });
 });
