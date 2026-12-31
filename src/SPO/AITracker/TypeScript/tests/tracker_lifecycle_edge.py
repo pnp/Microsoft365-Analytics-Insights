@@ -241,6 +241,23 @@ class TrackerLifecycle(unittest.TestCase):
         self.assertEqual(len(self.items("PageviewData")), 1)
         self.assertEqual(clicks[0][1]["data"]["baseData"]["properties"]["pageRequestId"], data["properties"]["pageRequestId"])
 
+    def test_site_contents_replaced_after_initial_view(self):
+        page = self.tab("/_layouts/15/viewlsts.aspx")
+        views = wait_for(lambda: self.items("PageviewData"), "Missing initial Site contents view")
+        data = views[0][1]["data"]["baseData"]
+        request_id = data["properties"]["pageRequestId"]
+        page.evaluate("history.replaceState(null, '', '?view=14')")
+        page.locator("a").click()
+        page.wait_for_timeout(1500)
+        page.goto(self.origin + "/neutral")
+        clicks = wait_for(lambda: self.items("EventData", "LinkClick"), "Missing click after replacement")
+        self.assertEqual([e["data"]["baseData"]["properties"]["pageRequestId"] for _, e in clicks], [request_id])
+        self.assertEqual(len(self.items("PageviewData")), 1)
+        saved = self.cookie()
+        self.assertEqual(saved["pageRequestId"], request_id)
+        self.assertEqual(saved["url"], data["url"])
+        self.assertGreaterEqual(saved["secondsOnPage"], 1)
+
     def test_hard_load_leaves_after_50ms(self):
         page, gate = self.gated_tab("/short")
         # Keep the document's native Navigation Timing. Advance the renderer's timers to 50 ms,

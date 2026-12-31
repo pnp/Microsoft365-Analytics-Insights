@@ -374,6 +374,40 @@ describe('AITracker page bootstrap', () => {
             return mockAiInstances[0];
         }
 
+        test('a Site contents replacement after the first view keeps clicks and time on the original request', () => {
+            setUrl(CONTENTS);
+            navigationEntries[0].name = CONTENTS;
+            const ai = startModern();
+            const pageRequestId = pageRequestIdOf(ai, 0);
+            jest.advanceTimersByTime(1000);
+            setUrl(CONTENTS + '?view=14');
+            historyChanges!.dispatchEvent(Object.assign(new Event('currententrychange'), { navigationType: 'replace' }));
+            mousedownOnLink('After replace');
+            jest.advanceTimersByTime(2000);
+            expect(eventsNamed(ai, 'LinkClick').map(e => e.properties.pageRequestId)).toEqual([pageRequestId]);
+            report();
+            expect(ai.trackPageView).toHaveBeenCalledTimes(1);
+            expect(eventsNamed(ai, 'PAGE_EXIT')).toHaveLength(0);
+            navigate(destination);
+            report();
+            expect(eventsNamed(ai, 'PAGE_EXIT').map(e => e.properties)).toEqual([
+                expect.objectContaining({ pageRequestId, url: CONTENTS, activeTime: 3 })
+            ]);
+        });
+
+        test.each(['push', 'traverse'])('a %s to the qualified Site contents URL waits for its own request', navigationType => {
+            setUrl(CONTENTS);
+            navigationEntries[0].name = CONTENTS;
+            const ai = startModern();
+            setUrl(CONTENTS + '?view=14');
+            historyChanges!.dispatchEvent(Object.assign(new Event('currententrychange'), { navigationType }));
+            mousedownOnLink('New visit');
+            expect(eventsNamed(ai, 'LinkClick')).toHaveLength(0);
+            report();
+            expect(ai.trackPageView).toHaveBeenCalledTimes(2);
+            expect(eventsNamed(ai, 'LinkClick').map(e => e.properties.pageRequestId)).toEqual([pageRequestIdOf(ai, 1)]);
+        });
+
         test('a Site contents rewrite back to the accepted URL resumes that request, not the detour', () => {
             const url = CONTENTS + '?view=14';
             setUrl(url);

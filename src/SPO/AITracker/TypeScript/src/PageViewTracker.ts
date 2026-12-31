@@ -7,7 +7,7 @@ import { PagePropertyManager } from "./PageProps/PagePropertyManager";
 import { spPageContextInfo } from "./Definitions";
 import { isOnTrackedSite, isUrlInSite, registeredSiteFor, type ModernPageContext } from "./TrackedSites";
 
-type TimedVisit = { url: string, activeMs: number, atStartup?: boolean };
+type TimedVisit = { url: string, activeMs: number, atStartup?: boolean, reportedUrl?: string };
 
 export class PageViewTracker {
 
@@ -128,7 +128,7 @@ export class PageViewTracker {
         log('Modern page navigation called from SPFx component. New URL: ' + url);
 
         if (lastUrl && this.acceptedVisit) {
-            this._ai.trackTimingEvent(lastUrl, this.acceptedVisit.activeMs / 1000);
+            this._ai.trackTimingEvent(this.acceptedVisit.reportedUrl ?? lastUrl, this.acceptedVisit.activeMs / 1000);
         }
 
         this.trackCurrentPageView(url, 0, destination, null);
@@ -140,11 +140,17 @@ export class PageViewTracker {
         const url = document.URL;
         const tracked = isOnTrackedSite(url, window._o365AnalyticsInfo);
         const visit = this.visibleVisit;
-        if (tracked && visit && visit !== this.acceptedVisit && isSiteContentsRewrite(visit.url, url) &&
-            !(this.acceptedVisit && isSamePage(this.acceptedVisit.url, url)) &&
+        if (tracked && visit && visit.url !== url && isSiteContentsRewrite(visit.url, url) &&
             (replaced || (!boundary && visit.atStartup && isOriginalHistoryEntry()))) {
-            this._ai.movePendingClicks(visit.url, url);
-            visit.url = url;
+            if (visit === this.acceptedVisit) {
+                // A fast tracker already sent the bare URL. Keep its exit on that URL but match clicks at the new one.
+                visit.reportedUrl = this._ai._lastTrackedUrl!;
+                visit.url = url;
+                this._ai._lastTrackedUrl = url;
+            } else if (!this.acceptedVisit || !isSamePage(this.acceptedVisit.url, url)) {
+                this._ai.movePendingClicks(visit.url, url);
+                visit.url = url;
+            }
         }
         this._ai.discardPendingClicksUnlessOn(tracked ? url : null);
         if (!visit && !tracked) return false;
@@ -209,7 +215,7 @@ export class PageViewTracker {
             // A back traversal can show this document before the departing renderer writes its
             // cookie. Deliver any other request still in the shared slot before replacing it.
             this.trackLastPageExit(this._ai._pageRequestId);
-            const url = this.visibleVisit === accepted ? document.URL : this._ai._lastTrackedUrl!;
+            const url = accepted.reportedUrl ?? (this.visibleVisit === accepted ? document.URL : this._ai._lastTrackedUrl!);
             const secondsOnPage = accepted.activeMs / 1000;
             debug(`Saving page exit stats with ${secondsOnPage} seconds spent on ${url} to cookie SPOInsightsLastPageStats.`);
             if (!SetLastPageStatsVal({ pageRequestId: this._ai._pageRequestId, secondsOnPage, url: encodeURI(url) })) {
